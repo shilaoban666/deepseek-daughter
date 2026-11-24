@@ -5,6 +5,21 @@ const { EventEmitter } = require('events');
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const MAX_FRAME = 1024 * 1024;
 
+const HOOK_ERRORS = {
+  BACKEND_UNAVAILABLE: 'WeChat-Hook 后端没启动或连不上（BACKEND_UNAVAILABLE），请先启动 Hook 服务',
+  HOOK_VERSION_MISMATCH: '微信客户端版本和 WeChat-Hook 不匹配（HOOK_VERSION_MISMATCH），请核对兼容的微信版本',
+  HOOK_ACCOUNT_NOT_READY: '微信还没登录或账号还没就绪（HOOK_ACCOUNT_NOT_READY），请先在电脑端微信完成登录',
+  NO_NEW_SERVER_RECEIPT: '微信消息回执超时（NO_NEW_SERVER_RECEIPT），请检查微信是否掉线或重启 Hook',
+};
+
+function translateHookError(raw) {
+  const s = String(raw || '');
+  for (const [code, msg] of Object.entries(HOOK_ERRORS)) {
+    if (s.includes(code)) return msg;
+  }
+  return s;
+}
+
 function onebotId(value) {
   return Number((BigInt(`0x${crypto.createHash('sha256').update(String(value)).digest('hex').slice(0, 16)}`) % 2147483647n) + 1n);
 }
@@ -125,16 +140,17 @@ class WechatChannel extends EventEmitter {
     this.config = config;
     this.log = log;
     this.status = 'stopped';
+    this.lastError = '';
     this.seen = new Map();
     this.queues = new Map();
     this.socket = new ReverseWebSocket(config.server);
-    this.socket.on('open', () => { this.status = 'connected'; this.emit('status', this.info()); });
+    this.socket.on('open', () => { this.status = 'connected'; this.lastError = ''; this.emit('status', this.info()); });
     this.socket.on('close', () => { this.status = 'waiting'; this.emit('status', this.info()); });
-    this.socket.on('error', error => { this.log(`[wechat] ${error.message}`); this.status = 'error'; this.emit('status', this.info()); });
+    this.socket.on('error', error => { this.lastError = translateHookError(error.message); this.log(`[wechat] ${this.lastError}`); this.status = 'error'; this.emit('status', this.info()); });
     this.socket.on('event', event => this.receive(event));
   }
 
-  info() { return { platform: 'wechat', status: this.status, port: this.config.server?.port || 11229, connected: !!this.socket.socket }; }
+  info() { return { platform: 'wechat', status: this.status, port: this.config.server?.port || 11229, connected: !!this.socket.socket, ...(this.lastError ? { lastError: this.lastError } : {}) }; }
 
   async start() { this.status = 'waiting'; await this.socket.start(); this.emit('status', this.info()); }
   async stop() { await this.socket.stop(); this.status = 'stopped'; this.emit('status', this.info()); }
@@ -182,4 +198,4 @@ class WechatChannel extends EventEmitter {
   }
 }
 
-module.exports = { ReverseWebSocket, WechatChannel, onebotId };
+module.exports = { ReverseWebSocket, WechatChannel, onebotId, translateHookError, HOOK_ERRORS };

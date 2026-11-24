@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { WechatChannel, onebotId } = require('../src/main/channels/wechat-onebot');
+const { WechatChannel, onebotId, translateHookError } = require('../src/main/channels/wechat-onebot');
 
 function channelFor(config = {}) {
   const calls = [];
@@ -48,4 +48,12 @@ test('微信通道：相同 message_id 只处理一次，主人主动消息使�
   assert.equal(calls.filter(item => item.type === 'owner').length, 1);
   assert.equal(onebotId('wxid-owner'), onebotId('wxid-owner'));
   assert.ok(onebotId('wxid-owner') > 0);
+});
+
+test('微信通道：WeChat-Hook 错误码翻译成中文提示', () => {
+  assert.match(translateHookError('BACKEND_UNAVAILABLE'), /Hook 后端没启动/);
+  assert.match(translateHookError('HOOK_VERSION_MISMATCH'), /版本.*不匹配/);
+  assert.match(translateHookError('HOOK_ACCOUNT_NOT_READY'), /还没登录/);
+  assert.match(translateHookError('NO_NEW_SERVER_RECEIPT'), /回执超时/);
+  assert.equal(translateHookError('其他网络错误'), '其他网络错误');
 });
