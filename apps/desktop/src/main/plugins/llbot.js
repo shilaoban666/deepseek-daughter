@@ -33,13 +33,19 @@ const FALLBACK = Object.freeze({
 const DEFAULT_PORTS = { ws: 3101, webui: 3180 };
 const LOG_MAX = 2 * 1024 * 1024;
 
-// ---- 以下常量以 C0 实测（docs/notes/llbot-spike.md）为准 ----
+// ---- 以下常量已由 C0 实测（docs/notes/llbot-spike.md）核对 ----
 const EXE = 'LuckyLillia.exe';
-const CLI_ARGS = [];
 // 二维码：终端里的一行链接，或一个 PNG 路径
 const QR_URL_RE = /https?:\/\/[^\s'"]*(?:txz\.qq\.com|qrcode)[^\s'"]*/i;
 const QR_PNG_RE = /(?:[A-Za-z]:\\|\/)[^\s'"]*\.png/i;
 const LOGIN_OK_RE = /登录成功|login\s*success/i;
+
+function cliArgs({ headless = false, botQQ = '' } = {}) {
+  const args = [];
+  if (headless) args.push('--headless');
+  if (botQQ) args.push(`--qq=${String(botQQ)}`);
+  return args;
+}
 
 /** 追加写日志，超过 2 MB 轮转，保留 2 份旧的（照 dsh/runtime.js 的 appender） */
 function appender(file) {
@@ -233,9 +239,9 @@ class LLBot extends EventEmitter {
     const data = this.dataDir();
     fs.mkdirSync(data, { recursive: true });
     const connect = [
-      { type: 'ws', enable: true, port: wsPort, heartInterval: 60000, token, reportSelfMessage: false, reportOfflineMessage: false, messageFormat: 'array', debug: false },
+      { type: 'ws', enable: true, host: '127.0.0.1', port: wsPort, heartInterval: 60000, token, reportSelfMessage: false, reportOfflineMessage: false, messageFormat: 'array', debug: false },
       { type: 'ws-reverse', enable: false, url: '', heartInterval: 60000, token: '', reportSelfMessage: false, reportOfflineMessage: false, messageFormat: 'array', debug: false },
-      { type: 'http', enable: false, port: 3000, token: '', messageFormat: 'array', debug: false },
+      { type: 'http', enable: false, host: '127.0.0.1', port: 3000, token: '', messageFormat: 'array', debug: false },
       { type: 'http-post', enable: false, url: '', enableHeart: false, heartInterval: 60000, token: '', messageFormat: 'array', debug: false },
     ];
     const merge = (file) => {
@@ -245,7 +251,7 @@ class LLBot extends EventEmitter {
       } catch {
         /* 第一次写 */
       }
-      const next = { ...base, ob11: { ...(base.ob11 || {}), enable: true, connect }, webui: { ...(base.webui || {}), enable: true, port: webuiPort }, onlyLocalhost: true };
+      const next = { ...base, ob11: { ...(base.ob11 || {}), enable: true, connect }, webui: { ...(base.webui || {}), enable: true, host: '127.0.0.1', port: webuiPort }, onlyLocalhost: true };
       fs.writeFileSync(file, JSON.stringify(next, null, 2));
     };
     merge(path.join(data, 'default_config.json'));
@@ -273,7 +279,7 @@ class LLBot extends EventEmitter {
       const ws = (j.ob11?.connect || []).find((c) => c.type === 'ws' && c.enable !== false);
       if (ws && Number(ws.port) === this.ports.ws && String(ws.token || '') === this.token) return false;
       j.ob11 = { ...(j.ob11 || {}), enable: true, connect: this.connectSpec() };
-      j.webui = { ...(j.webui || {}), enable: true, port: this.ports.webui };
+      j.webui = { ...(j.webui || {}), enable: true, host: '127.0.0.1', port: this.ports.webui };
       j.onlyLocalhost = true;
       fs.writeFileSync(file, JSON.stringify(j, null, 2));
       this.log('warn', `[llbot] config_${selfId}.json 没继承端口/令牌，已补写，重启一次`);
@@ -285,9 +291,9 @@ class LLBot extends EventEmitter {
 
   connectSpec() {
     return [
-      { type: 'ws', enable: true, port: this.ports.ws, heartInterval: 60000, token: this.token, reportSelfMessage: false, reportOfflineMessage: false, messageFormat: 'array', debug: false },
+      { type: 'ws', enable: true, host: '127.0.0.1', port: this.ports.ws, heartInterval: 60000, token: this.token, reportSelfMessage: false, reportOfflineMessage: false, messageFormat: 'array', debug: false },
       { type: 'ws-reverse', enable: false, url: '', heartInterval: 60000, token: '', reportSelfMessage: false, reportOfflineMessage: false, messageFormat: 'array', debug: false },
-      { type: 'http', enable: false, port: 3000, token: '', messageFormat: 'array', debug: false },
+      { type: 'http', enable: false, host: '127.0.0.1', port: 3000, token: '', messageFormat: 'array', debug: false },
       { type: 'http-post', enable: false, url: '', enableHeart: false, heartInterval: 60000, token: '', messageFormat: 'array', debug: false },
     ];
   }
@@ -324,7 +330,7 @@ class LLBot extends EventEmitter {
     this.writeConfig({ ...opts, wsPort, webuiPort });
     this.opts = { ...opts, wsPort, webuiPort };
     this.set('starting', '正在启动 LuckyLilliaBot');
-    const child = this.spawnImpl(path.join(root, EXE), CLI_ARGS, { cwd: root, windowsHide: true });
+    const child = this.spawnImpl(path.join(root, EXE), cliArgs(opts), { cwd: root, windowsHide: true });
     this.child = child;
     let buf = { out: '', err: '' };
     const feed = (which) => (d) => {
