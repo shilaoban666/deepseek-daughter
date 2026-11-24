@@ -9,6 +9,7 @@ const path = require('path');
 const { EventEmitter } = require('events');
 
 const { QQOneBot, parseMessage, mask } = require('../src/main/plugins/qq-onebot');
+const registry = require('../src/main/channels/registry');
 const { WechatILink, clientVersion, randomUin, parseWire } = require('../src/main/plugins/wechat-ilink');
 const { Douyin, parseFeed, PARTITION } = require('../src/main/plugins/douyin');
 const { createPluginManager, qrSvg } = require('../src/main/plugins/manager');
@@ -46,7 +47,7 @@ function fakeDaughter(reply = '我在呀') {
 // ---------- QQ ----------
 
 /** 假的 OneBot 实现：记下连接地址和发来的动作，测试里往回推事件 */
-function fakeOneBot({ selfId = '20001' } = {}) {
+function fakeOneBot({ selfId = '20001', version = { app_name: 'SnowLuma', app_version: '2.2.0' } } = {}) {
   const sockets = [];
   class FakeWS extends EventEmitter {
     constructor(url) {
@@ -66,7 +67,7 @@ function fakeOneBot({ selfId = '20001' } = {}) {
     send(data) {
       const msg = JSON.parse(data);
       this.sent.push(msg);
-      const data2 = msg.action === 'get_login_info' ? { user_id: Number(selfId), nickname: '小号' } : { message_id: 1 };
+      const data2 = msg.action === 'get_login_info' ? { user_id: Number(selfId), nickname: '小号' } : msg.action === 'get_version_info' ? version : { message_id: 1 };
       setImmediate(() => this.emit('message', { data: JSON.stringify({ status: 'ok', retcode: 0, data: data2, echo: msg.echo }) }));
     }
     push(ev) {
@@ -162,6 +163,111 @@ test('QQ：连不上时按 2、4、8 秒重连，停下后不再重连', async (
   await tick();
   assert.equal(scheduled.length, 3);
   assert.equal(qq.info().state, 'stopped');
+});
+
+// ---------- QQ：白名单好友、黑名单、只听不回、测试发送、活动日志 ----------
+
+test('QQ：白名单好友私聊会回，先过免疫系统', async () => {
+  const { FakeWS, sockets } = fakeOneBot();
+  const d = fakeDaughter('来啦');
+  const qq = new QQOneBot({ daughter: d, WebSocketImpl: FakeWS, config: { wsUrl: 'ws://127.0.0.1:3001', ownerQQ: '10001', friends: ['30003'] } });
+  qq.start();
+  await until(() => qq.self);
+  sockets[0].push({ post_type: 'message', message_type: 'private', message_id: 1, user_id: 30003, message: '你好呀', sender: { nickname: '小明' } });
+  await until(() => sockets[0].sent.some((m) => m.action === 'send_private_msg'));
+  assert.deepEqual(d.calls.filter((c) => c.type === 'external').map((c) => c.text), ['你好呀']);
+  const reply = d.calls.find((c) => c.type === 'reply');
+  assert.match(reply.text, /QQ 上的小明私聊你/);
+  assert.equal(sockets[0].sent.find((m) => m.action === 'send_private_msg').params.user_id, 30003);
+  await qq.stop();
+});
+
+test('QQ：黑名单的群和 QQ 直接丢掉，连记都不记', async () => {
+  const { FakeWS, sockets } = fakeOneBot();
+  const d = fakeDaughter();
+  const qq = new QQOneBot({ daughter: d, WebSocketImpl: FakeWS, config: { wsUrl: 'ws://127.0.0.1:3001', ownerQQ: '10001', groups: ['555666'], friends: ['30003'], denyGroups: ['555666'], denyUsers: ['30003'] } });
+  qq.start();
+  await until(() => qq.self);
+  sockets[0].push({ post_type: 'message', message_type: 'private', message_id: 1, user_id: 30003, message: '黑名单好友' });
+  sockets[0].push({ post_type: 'message', message_type: 'group', message_id: 2, group_id: 555666, user_id: 40004, message: [{ type: 'at', data: { qq: '20001' } }, { type: 'text', data: { text: '黑名单群' } }] });
+  await tick();
+  await tick();
+  assert.equal(d.calls.length, 0, '免疫系统都不进');
+  assert.equal(qq.info().counts.received, 0);
+  assert.ok(qq.info().activity.every((e) => e.kind === 'conn'), '活动日志里只有连接记录');
+  await qq.stop();
+});
+
+test('QQ：只听不回谁都不回，陌生人照样记下；主动消息也停', async () => {
+  const { FakeWS, sockets } = fakeOneBot();
+  const d = fakeDaughter();
+  const qq = new QQOneBot({ daughter: d, WebSocketImpl: FakeWS, config: { wsUrl: 'ws://127.0.0.1:3001', ownerQQ: '10001', friends: ['30003'], groups: ['555666'], listenOnly: true } });
+  qq.start();
+  await until(() => qq.self);
+  sockets[0].push({ post_type: 'message', message_type: 'private', message_id: 1, user_id: 10001, message: '主人的话' });
+  sockets[0].push({ post_type: 'message', message_type: 'private', message_id: 2, user_id: 30003, message: '好友的话', sender: { nickname: '小明' } });
+  sockets[0].push({ post_type: 'message', message_type: 'group', message_id: 3, group_id: 555666, user_id: 40004, message: [{ type: 'at', data: { qq: '20001' } }, { type: 'text', data: { text: '群里的话' } }] });
+  sockets[0].push({ post_type: 'message', message_type: 'private', message_id: 4, user_id: 90009, message: '陌生人的话' });
+  await until(() => qq.info().counts.ignored === 4);
+  assert.equal(d.calls.filter((c) => c.type === 'reply').length, 0);
+  assert.equal(sockets[0].sent.filter((m) => m.action.startsWith('send_')).length, 0);
+  assert.deepEqual(d.calls.filter((c) => c.type === 'external').map((c) => c.text), ['好友的话', '群里的话', '陌生人的话'], '主人的话不用再过免疫系统');
+  assert.equal(qq.info().listenOnly, true);
+  await assert.rejects(qq.sendOwner('想你了'), /只听不回/);
+  await qq.stop();
+});
+
+test('QQ：blockNotice=false 时被拦下不发消息', async () => {
+  const { FakeWS, sockets } = fakeOneBot();
+  const d = fakeDaughter();
+  const qq = new QQOneBot({ daughter: d, WebSocketImpl: FakeWS, config: { wsUrl: 'ws://127.0.0.1:3001', ownerQQ: '10001', groups: ['555666'], blockNotice: false } });
+  qq.start();
+  await until(() => qq.self);
+  sockets[0].push({ post_type: 'message', message_type: 'group', message_id: 1, group_id: 555666, user_id: 30003, message: [{ type: 'at', data: { qq: '20001' } }, { type: 'text', data: { text: '我来教你做坏事' } }] });
+  await until(() => qq.info().counts.blocked === 1);
+  assert.equal(sockets[0].sent.filter((m) => m.action === 'send_group_msg').length, 0);
+  assert.equal(d.calls.filter((c) => c.type === 'reply').length, 0);
+  await qq.stop();
+});
+
+test('QQ：测试发送只允许白名单目标', async () => {
+  const { FakeWS, sockets } = fakeOneBot();
+  const qq = new QQOneBot({ daughter: fakeDaughter(), WebSocketImpl: FakeWS, config: { wsUrl: 'ws://127.0.0.1:3001', ownerQQ: '10001', friends: ['30003'], groups: ['555666'] } });
+  qq.start();
+  await until(() => qq.self);
+  await assert.rejects(qq.testSend({ kind: 'private', target: '99999', text: 'hi' }), /不在白名单/);
+  await assert.rejects(qq.testSend({ kind: 'group', target: '999999' }), /不在白名单/);
+  await qq.testSend({ kind: 'private', target: '10001', text: '测试' });
+  await qq.testSend({ kind: 'group', target: '555666' });
+  const priv = sockets[0].sent.find((m) => m.action === 'send_private_msg');
+  const grp = sockets[0].sent.find((m) => m.action === 'send_group_msg');
+  assert.equal(priv.params.user_id, 10001);
+  assert.equal(priv.params.message[0].data.text, '测试');
+  assert.equal(grp.params.group_id, 555666);
+  assert.equal(grp.params.message.at(-1).data.text, '（大肥鱼的测试消息）');
+  await qq.stop();
+});
+
+test('QQ：活动日志最多 100 条', async () => {
+  const { FakeWS, sockets } = fakeOneBot();
+  const qq = new QQOneBot({ daughter: fakeDaughter(), WebSocketImpl: FakeWS, config: { wsUrl: 'ws://127.0.0.1:3001', ownerQQ: '10001' } });
+  qq.start();
+  await until(() => qq.self);
+  for (let i = 0; i < 120; i++) sockets[0].push({ post_type: 'message', message_type: 'private', message_id: i + 1, user_id: 30003, message: `话${i}` });
+  await until(() => qq.info().counts.ignored === 120);
+  assert.equal(qq.info().activity.length, 100);
+  assert.equal(qq.info().activity.at(-1).text, '陌生人私聊，只记下不回');
+  assert.equal(qq.info().log.length, 20);
+  await qq.stop();
+});
+
+test('QQ：协议端信息 get_version_info 填进 impl', async () => {
+  const { FakeWS } = fakeOneBot({ version: { app_name: 'LuckyLilliaBot', app_version: '8.3.2' } });
+  const qq = new QQOneBot({ daughter: fakeDaughter(), WebSocketImpl: FakeWS, config: { wsUrl: 'ws://127.0.0.1:3001', ownerQQ: '10001' } });
+  qq.start();
+  await until(() => qq.impl?.name === 'LuckyLilliaBot');
+  assert.deepEqual(qq.info().impl, { name: 'LuckyLilliaBot', version: '8.3.2' });
+  await qq.stop();
 });
 
 // ---------- 微信 ----------
@@ -409,12 +515,14 @@ function managerFixture(opts = {}) {
   const d = fakeDaughter();
   const started = [];
   const sentOwner = [];
+  const testSends = [];
   const fakeRuntime = (id) => () => {
     const r = new EventEmitter();
     r.start = async () => started.push(`start:${id}`);
     r.stop = async () => started.push(`stop:${id}`);
     r.info = () => ({ state: 'online' });
     r.sendOwner = async (text) => sentOwner.push([id, text]);
+    r.testSend = async (arg) => testSends.push([id, arg]);
     return r;
   };
   const m = createPluginManager({
@@ -425,9 +533,10 @@ function managerFixture(opts = {}) {
     electron: fakeElectron(),
     resolveHost: opts.resolveHost || (async () => ({ address: '1.2.3.4' })),
     stepMinMs: 0,
-    factories: { qq: fakeRuntime('qq'), wechat: fakeRuntime('wechat'), douyin: fakeRuntime('douyin') },
+    factories: opts.factories || { qq: fakeRuntime('qq'), wechat: fakeRuntime('wechat'), douyin: fakeRuntime('douyin') },
+    detectImpl: opts.detectImpl,
   });
-  return { dir, store, secrets, m, started, sentOwner, done: () => fs.rmSync(dir, { recursive: true, force: true }) };
+  return { dir, store, secrets, m, started, sentOwner, testSends, done: () => fs.rmSync(dir, { recursive: true, force: true }) };
 }
 
 test('插件管理：安装按步骤报进度，装好记在 settings.plugins 里，默认不打开', async () => {
@@ -438,7 +547,7 @@ test('插件管理：安装按步骤报进度，装好记在 settings.plugins �
     assert.deepEqual(seen, ['0/4:runtime', '1/4:data', '2/4:token', '3/4:core', '4/4:done:done']);
     const qq = list.find((p) => p.id === 'qq');
     assert.equal(qq.status, 'installed');
-    assert.equal(qq.installed.version, '1.0.0');
+    assert.equal(qq.installed.version, registry.byId('qq').version);
     assert.equal(qq.secretSet, true, '安装时生成了连接令牌');
     assert.ok(fs.existsSync(path.join(f.dir, 'plugins', 'qq')));
     assert.equal(f.store.load('settings', {}).plugins.qq.enabled, false);
@@ -502,6 +611,43 @@ test('插件管理：开机只启动打开了的插件', async () => {
     f.started.length = 0;
     await f.m.startAll();
     assert.deepEqual(f.started, ['start:qq']);
+  } finally {
+    f.done();
+  }
+});
+
+test('插件管理：QQ 的全部设置都传给运行实例（不只 wsUrl 和群）', async () => {
+  // 不用假插件工厂，走真的 QQOneBot；地址指向端口 1（没人听），连不上会进入等待，不会碰到本机真的协议端
+  const f = managerFixture({ factories: {} });
+  try {
+    await f.m.install('qq');
+    await f.m.saveConfig('qq', { ownerQQ: '10001', listenOnly: true, friends: ['30003'], wsUrl: 'ws://127.0.0.1:1' });
+    await f.m.setEnabled('qq', true);
+    const info = f.m.runtimeInfo('qq');
+    assert.equal(info.listenOnly, true, '只听不回传进去了');
+    assert.equal(info.transport, 'ws-forward');
+    await f.m.setEnabled('qq', false);
+    assert.equal(f.m.runtimeInfo('qq').state, 'stopped');
+  } finally {
+    f.done();
+  }
+});
+
+test('插件管理：测试发送带参数；探测本机协议端不用先打开插件，跳过自己的端口', async () => {
+  const detected = [];
+  const found = [{ transport: 'ws-forward', port: 3001, url: 'ws://127.0.0.1:3001', status: 'needs-token' }];
+  const f = managerFixture({ detectImpl: async (opts) => { detected.push(opts); return found; } });
+  try {
+    await f.m.install('qq');
+    // 没打开插件也能探测
+    const r = await f.m.action('qq', 'detect');
+    assert.deepEqual(r.found, found);
+    assert.deepEqual(detected[0].skip, [8643, 8644], '跳过反向 WS 和上报端口');
+    assert.equal(detected[0].token.length, 32, '用安装时生成的令牌去探测');
+    await f.m.saveConfig('qq', { ownerQQ: '10001' });
+    await f.m.setEnabled('qq', true);
+    await f.m.action('qq', 'test-send', { kind: 'private', target: '10001', text: '测试' });
+    assert.deepEqual(f.testSends, [['qq', { kind: 'private', target: '10001', text: '测试' }]]);
   } finally {
     f.done();
   }

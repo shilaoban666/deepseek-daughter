@@ -14,6 +14,7 @@ const crypto = require('crypto');
 
 const registry = require('../channels/registry');
 const { QQOneBot } = require('./qq-onebot');
+const { detect } = require('./onebot-transports');
 const { WechatILink } = require('./wechat-ilink');
 const { WechatChannel } = require('../channels/wechat-onebot');
 const { Douyin, PARTITION } = require('./douyin');
@@ -64,7 +65,7 @@ function lookup(host, timeoutMs = 6000) {
  * @param {string} deps.dataDir  <userData>/plugins
  * @param {{BrowserWindow:any, session:any}} [deps.electron]
  */
-function createPluginManager({ store, secrets, daughter, dataDir, electron = null, log = () => {}, resolveHost = lookup, renderQr = qrSvg, stepMinMs = STEP_MIN_MS, factories = {} } = {}) {
+function createPluginManager({ store, secrets, daughter, dataDir, electron = null, log = () => {}, resolveHost = lookup, renderQr = qrSvg, stepMinMs = STEP_MIN_MS, factories = {}, detectImpl = detect } = {}) {
   const ev = new EventEmitter();
   const runtimes = new Map(); // id → 运行中的插件
   const installing = new Map(); // id → 进度
@@ -186,7 +187,7 @@ function createPluginManager({ store, secrets, daughter, dataDir, electron = nul
     if (factories[id]) return factories[id]({ daughter: d, config: cfg });
     if (id === 'qq') {
       if (!cfg.ownerQQ) throw new Error('先在设置里填你的 QQ 号');
-      return new QQOneBot({ daughter: d, log: pluginLog, config: { wsUrl: cfg.wsUrl, token: await secrets.read(secretName('qq', 'token')), ownerQQ: cfg.ownerQQ, groups: cfg.groups || [], atOnly: cfg.atOnly !== false } });
+      return new QQOneBot({ daughter: d, log: pluginLog, config: { ...cfg, token: await secrets.read(secretName('qq', 'token')) } });
     }
     if (id === 'wechat' && cfg.mode === 'hook') {
       const ch = new WechatChannel({
@@ -259,14 +260,25 @@ function createPluginManager({ store, secrets, daughter, dataDir, electron = nul
     return { ok: true, list: list() };
   }
 
-  /** 插件自己的动作：微信扫码、抖音登录和刷、QQ 重连 */
-  async function action(id, name) {
+  /** 插件自己的动作：微信扫码、抖音登录和刷、QQ 重连 / 测试发送 / 探测本机协议端 */
+  async function action(id, name, arg) {
+    const allowed = { qq: ['reconnect', 'test-send', 'detect'], wechat: ['login', 'cancel-login', 'logout'], douyin: ['login', 'watch', 'show', 'logout'] }[id] || [];
+    if (!allowed.includes(name)) throw new Error('没有这个操作');
+    // 探测本机协议端：配置的时候就要用，插件没打开也能探
+    if (name === 'detect') {
+      const cfg = configOf(id);
+      const token = (await secrets.read(secretName(id, 'token'))) || '';
+      return { found: await detectImpl({ token, skip: [cfg.reversePort, cfg.postPort] }) };
+    }
     const r = runtimes.get(id);
     if (!r) throw new Error('先打开这个插件');
-    const allowed = { qq: ['reconnect'], wechat: ['login', 'cancel-login', 'logout'], douyin: ['login', 'watch', 'show', 'logout'] }[id] || [];
-    if (!allowed.includes(name)) throw new Error('没有这个操作');
     if (name === 'reconnect') {
       await startOne(id);
+      return runtimeInfo(id);
+    }
+    if (name === 'test-send') {
+      if (typeof r.testSend !== 'function') throw new Error('这个插件不支持测试发送');
+      await r.testSend(arg || {});
       return runtimeInfo(id);
     }
     if (name === 'login') {

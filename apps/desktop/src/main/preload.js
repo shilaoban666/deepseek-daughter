@@ -20,7 +20,7 @@ contextBridge.exposeInMainWorld('fish', {
   pluginInstall: (id) => ipcRenderer.invoke('plugin-install', id),
   pluginUninstall: (id) => ipcRenderer.invoke('plugin-uninstall', id),
   pluginEnable: (id, on) => ipcRenderer.invoke('plugin-enable', id, on),
-  pluginAction: (id, name) => ipcRenderer.invoke('plugin-action', id, name),
+  pluginAction: (id, name, arg) => ipcRenderer.invoke('plugin-action', id, name, arg),
   // 内嵌的 DSH 内核：状态、启动、停止、重启、通过内核说一句话
   dshStatus: () => ipcRenderer.invoke('dsh-status'),
   dshStart: () => ipcRenderer.invoke('dsh-start'),

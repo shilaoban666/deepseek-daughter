@@ -303,7 +303,7 @@ if (!app.requestSingleInstanceLock()) {
     ipcMain.handle('plugin-install', pluginCall(async (_e, id) => ({ list: await plugins.install(String(id)) })));
     ipcMain.handle('plugin-uninstall', pluginCall(async (_e, id) => ({ list: await plugins.uninstall(String(id)) })));
     ipcMain.handle('plugin-enable', pluginCall(async (_e, id, on) => ({ list: await plugins.setEnabled(String(id), !!on) })));
-    ipcMain.handle('plugin-action', pluginCall(async (_e, id, name) => ({ info: await plugins.action(String(id), String(name)), list: channelList() })));
+    ipcMain.handle('plugin-action', pluginCall(async (_e, id, name, arg) => ({ info: await plugins.action(String(id), String(name), arg), list: channelList() })));
     // 令牌：生成、复制。界面永远拿不到明文，复制由主进程直接写进剪贴板
     ipcMain.handle('channels-secret', async (_e, id, action) => {
       if (action === 'generate') {

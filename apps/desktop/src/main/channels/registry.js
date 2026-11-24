@@ -21,32 +21,49 @@ const PLATFORMS = [
     group: 'chat',
     availability: 'ready',
     stage: 'v0.4',
-    version: '1.0.0',
+    version: '1.1.0',
     color: '#1d9bf0',
     mark: 'Q',
-    desc: '用你的 QQ 小号和她聊天，她也会主动找你。',
+    desc: '用你的 QQ 小号和她聊天，她也会主动找你。支持所有 OneBot 11 协议端。',
     does: ['和你私聊', '在你指定的群里，被 @ 时回复', '想你了主动在 QQ 上找你'],
-    risk: '登录的是你自己的 QQ 号，腾讯会打击第三方客户端，有被风控、封号的可能，一定要用小号。SnowLuma 已下架、NapCat 已停止发布，现在推荐 LuckyLilliaBot。',
-    login: '本机 OneBot v11 实现（推荐 LuckyLilliaBot）+ 正向 WebSocket',
+    risk: '登录的是你自己的 QQ 号，腾讯会打击第三方客户端，有被风控、封号的可能，一定要用小号。SnowLuma 已下架、NapCat 已停止发布；已经装好的照样能用，新装推荐 LuckyLilliaBot。如果本机还有别的机器人（比如 qq-bridge）连着同一个协议端，它们会一起回复，可以先打开“只听不回”。',
+    login: '内置 NeroNet（附着到你本机已登录的官方 QQ），或者连接其他任何 OneBot 11 协议端（SnowLuma、NapCat、LuckyLilliaBot、Lagrange……），四种网络方式都支持',
+    builtin: { name: 'NeroNet', repo: 'https://github.com/RinkaSK/NeroNet', license: 'PolyForm Noncommercial 1.0.0（只能非商业使用）', size: '37 MB' },
+    transports: [
+      { key: 'ws-forward', name: '正向 WebSocket', hint: '大肥鱼连协议端的 WebSocket 服务器', impl: 'wsServers / WebSocket 服务器' },
+      { key: 'ws-reverse', name: '反向 WebSocket', hint: '协议端连大肥鱼开的 WebSocket', impl: 'wsClients / WebSocket 客户端' },
+      { key: 'http', name: 'HTTP', hint: '大肥鱼调协议端的 HTTP 接口，协议端把事件 POST 过来', impl: 'httpServers + httpClients / HTTP 服务器 + HTTP 客户端' },
+    ],
     fields: [
-      { key: 'ownerQQ', label: '你的 QQ 号（大号）', type: 'digits', min: 5, max: 12, required: true, placeholder: '比如 12345678' },
-      { key: 'groups', label: '允许她说话的群（群号，用逗号分开）', type: 'digits-list', min: 5, max: 12, placeholder: '不填就不进任何群' },
-      { key: 'atOnly', label: '群里只有被 @ 才回', type: 'bool', default: true },
-      { key: 'proactive', label: '允许她主动在 QQ 上找你', type: 'bool', default: true },
-      { key: 'wsUrl', label: 'OneBot 正向 WebSocket 地址', type: 'ws-url', default: 'ws://127.0.0.1:3001', advanced: true },
+      { key: 'provider', label: '协议端', type: 'choice', default: 'builtin', options: [['builtin', '内置 NeroNet'], ['external', '连接其他协议端']], section: 'conn' },
+      { key: 'transport', label: '连接方式', type: 'choice', default: 'ws-forward', options: [['ws-forward', '正向 WebSocket'], ['ws-reverse', '反向 WebSocket'], ['http', 'HTTP（接口 + 上报）']], section: 'conn', when: { provider: 'external' } },
+      { key: 'wsUrl', label: '协议端的 WebSocket 地址', type: 'ws-url', default: 'ws://127.0.0.1:3001', section: 'conn', when: { provider: 'external', transport: 'ws-forward' } },
+      { key: 'reversePort', label: '大肥鱼监听的端口', type: 'port', default: 8643, section: 'conn', when: { provider: 'external', transport: 'ws-reverse' }, hint: '在协议端的“WebSocket 客户端”里填 ws://127.0.0.1:{reversePort}/onebot/v11/ws' },
+      { key: 'httpUrl', label: '协议端的 HTTP 地址', type: 'http-url', default: 'http://127.0.0.1:3000', section: 'conn', when: { provider: 'external', transport: 'http' } },
+      { key: 'postPort', label: '大肥鱼接收上报的端口', type: 'port', default: 8644, section: 'conn', when: { provider: 'external', transport: 'http' }, hint: '在协议端的“HTTP 客户端 / 上报”里填 http://127.0.0.1:{postPort}/onebot/v11/event' },
+      { key: 'ownerQQ', label: '你的 QQ 号（大号，管理员）', type: 'digits', min: 5, max: 12, required: true, placeholder: '比如 12345678', section: 'access' },
+      { key: 'groups', label: '允许她说话的群（群号，逗号分开）', type: 'digits-list', min: 5, max: 12, placeholder: '不填就不进任何群', section: 'access' },
+      { key: 'friends', label: '允许私聊她的其他 QQ（逗号分开）', type: 'digits-list', min: 5, max: 12, placeholder: '不填就只回你一个人', section: 'access' },
+      { key: 'denyGroups', label: '拒绝的群（黑名单，连记都不记）', type: 'digits-list', min: 5, max: 12, placeholder: '', section: 'access', advanced: true },
+      { key: 'denyUsers', label: '拒绝的 QQ（黑名单，连记都不记）', type: 'digits-list', min: 5, max: 12, placeholder: '', section: 'access', advanced: true },
+      { key: 'atOnly', label: '群里只有被 @ 才回', type: 'bool', default: true, section: 'behavior' },
+      { key: 'blockNotice', label: '别人想教她做坏事被拦下时，在群里回一句', type: 'bool', default: true, section: 'behavior' },
+      { key: 'proactive', label: '允许她主动在 QQ 上找你', type: 'bool', default: true, section: 'behavior' },
+      { key: 'listenOnly', label: '只听不回（静默：只记下，谁都不回）', type: 'bool', default: false, section: 'behavior' },
     ],
-    secret: { key: 'token', label: '连接令牌', hint: '填进 OneBot 实现的 access_token / Token 栏；它没设令牌就不用管' },
+    secret: { key: 'token', label: '访问令牌', hint: '和协议端里设的 access token 一致。协议端已经设好了，就把它粘贴进来；还没设，就点“生成”再复制过去', paste: true },
     guide: [
-      '准备一个 QQ 小号，用来给她住。',
-      { text: '安装 LuckyLilliaBot（原 LLOneBot），用小号登录。大肥鱼不下载、不内置任何 QQ 客户端。', link: { label: 'LuckyLilliaBot 仓库', url: LLONEBOT_URL } },
-      '在它的设置里打开 OneBot 11 的“正向 WebSocket”，端口和下面“高级”里的地址一致（默认 3001）。设了 Token 的话，点下面“生成”再“复制”，粘贴过去。',
-      '填上你自己的 QQ 号（大号），打开右上角的开关。',
-      '用大号给小号发一句话。看到状态变成“已连接”并收到她的回复，就成功了。',
+      '打开官方 QQ，用给她的小号登录（电脑上只开这一个 QQ）。',
+      '内置协议端：点“下载并启动 NeroNet”。它会从 NeroNet 官方发布页下载、校验，然后附着到这个 QQ 上。',
+      '已经在用别的协议端（SnowLuma、NapCat、LuckyLilliaBot……）：选“连接其他协议端”，点“从文件夹导入”选它的目录，或者“探测本机协议端”。',
+      '填你自己的 QQ 号（大号），打开右上角的开关。',
+      '用大号给小号发一句话。看到“已连接”并收到她的回复，就成功了。',
     ],
+    externalGuide: { text: '其他协议端推荐 LuckyLilliaBot（GPL-2.0，还在更新）。', link: { label: 'LuckyLilliaBot 仓库', url: LLONEBOT_URL } },
     install: [
       { key: 'runtime', label: '检查运行环境' },
       { key: 'data', label: '准备插件数据目录' },
-      { key: 'token', label: '生成连接令牌' },
+      { key: 'token', label: '生成访问令牌' },
       { key: 'core', label: '接到她的生命核心' },
     ],
   },
@@ -178,13 +195,14 @@ function validate(id, values = {}) {
       const n = v == null || v === '' ? f.default : Number(v);
       if (!Number.isInteger(n) || n < f.min || n > f.max) { errors[f.key] = `要在 ${f.min} 到 ${f.max} 之间`; continue; }
       out[f.key] = n;
-    } else if (f.type === 'ws-url') {
+    } else if (f.type === 'ws-url' || f.type === 'http-url') {
       const s = String(v ?? '').trim() || f.default;
       let u = null;
       try { u = new URL(s); } catch { /* 下面报错 */ }
       // 只连本机：令牌和聊天内容都不出这台电脑
-      if (!u || !/^wss?:$/.test(u.protocol) || !['127.0.0.1', 'localhost', '[::1]'].includes(u.hostname) || u.username || u.password) {
-        errors[f.key] = '只能是本机的地址，比如 ws://127.0.0.1:3001';
+      const proto = f.type === 'ws-url' ? /^wss?:$/ : /^https?:$/;
+      if (!u || !proto.test(u.protocol) || !['127.0.0.1', 'localhost', '[::1]'].includes(u.hostname) || u.username || u.password) {
+        errors[f.key] = `只能是本机的地址，比如 ${f.default}`;
         continue;
       }
       out[f.key] = s.replace(/\/$/, '');
