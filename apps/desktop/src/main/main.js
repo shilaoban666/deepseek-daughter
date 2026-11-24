@@ -1,6 +1,6 @@
 // Electron 主进程
 
-const { app, BrowserWindow, ipcMain, Notification, safeStorage, shell, protocol, net, clipboard } = require('electron');
+const { app, BrowserWindow, ipcMain, Notification, safeStorage, shell, protocol, net, clipboard, session } = require('electron');
 const crypto = require('crypto');
 const { pathToFileURL } = require('url');
 const fs = require('fs');
@@ -14,6 +14,7 @@ const { createSecrets, electronCipher } = require('./secrets');
 const channels = require('./channels/registry');
 const { createGateway } = require('./gateway');
 const { createDshRuntime } = require('./dsh/runtime');
+const { createPluginManager } = require('./plugins/manager');
 
 const DEFAULT_MODEL = 'deepseek-chat';
 
@@ -61,6 +62,7 @@ if (!app.requestSingleInstanceLock()) {
   let settings = null;
   let gateway = null; // 生命网关：DSH 通过它和她说话
   let dsh = null; // 内嵌的 DSH 子进程（按需启动）
+  let plugins = null; // 平台插件（QQ、微信、抖音）
 
   let secrets = null;
   let channelSettings = {};
@@ -102,12 +104,8 @@ if (!app.requestSingleInstanceLock()) {
     daughterName: nameOf(settings),
   });
 
-  // ---------- 平台插件（这一期只保存设置，不连接） ----------
-  const channelList = () => channels.list(channelSettings, (n) => secrets.has(n));
-  const secretName = (id) => {
-    const p = channels.byId(id);
-    return p?.secret ? `channel:${id}:${p.secret.key}` : null;
-  };
+  // ---------- 平台插件：安装、开关、设置、运行（见 plugins/manager.js） ----------
+  const channelList = () => (plugins ? plugins.list() : channels.list(channelSettings, (n) => secrets.has(n)));
 
   // ---------- 窗口 ----------
   function send(channel, ...args) {
@@ -213,6 +211,7 @@ if (!app.requestSingleInstanceLock()) {
     daughter.on('proactive', (msg) => {
       send('proactive', msg);
       notify(msg.content);
+      plugins?.sendOwner(msg.content);
     });
     daughter.on('memory', (payload) => send('memory', payload));
     daughter.on('profile', (profile) => send('profile', profile));
@@ -280,29 +279,43 @@ if (!app.requestSingleInstanceLock()) {
     ipcMain.handle('mark-false-positive', () => daughter.markFalsePositive());
     ipcMain.handle('open-external', (_e, url) => {
       // 只放行固定的几个地址
-      if (/^https:\/\/platform\.deepseek\.com\//.test(url) || url === channels.NAPCAT_URL) shell.openExternal(url);
+      if (/^https:\/\/platform\.deepseek\.com\//.test(url) || url === channels.NAPCAT_URL || url === channels.LLONEBOT_URL) shell.openExternal(url);
     });
+    // 平台插件
+    const pluginLog = (level, msg) => (level === 'error' || level === 'warn' ? console.warn : console.log)(msg);
+    plugins = createPluginManager({ store, secrets, daughter: () => daughter, dataDir: path.join(app.getPath('userData'), 'plugins'), electron: { BrowserWindow, session }, log: pluginLog });
+    plugins.on('status', (id, info) => send('plugin-status', id, info));
+    plugins.on('progress', (p) => send('plugin-progress', p));
+    plugins.startAll();
+    const pluginCall = (fn) => async (...args) => {
+      try {
+        return { ok: true, ...(await fn(...args)) };
+      } catch (err) {
+        return { ok: false, error: err.message, list: channelList() };
+      }
+    };
     ipcMain.handle('channels-list', () => channelList());
-    ipcMain.handle('channels-save', (_e, id, values) => {
-      const res = channels.validate(String(id), values || {});
-      if (!res.ok) return { ok: false, errors: res.errors, list: channelList() };
-      const raw = store.load('settings', {});
-      raw.channels = { ...(raw.channels || {}), [id]: res.values };
-      store.save('settings', raw);
-      channelSettings = raw.channels;
-      return { ok: true, list: channelList() };
+    ipcMain.handle('channels-save', async (_e, id, values) => {
+      const r = await plugins.saveConfig(String(id), values || {});
+      channelSettings = store.load('settings', {}).channels || {};
+      return r;
     });
+    ipcMain.handle('plugin-install', pluginCall(async (_e, id) => ({ list: await plugins.install(String(id)) })));
+    ipcMain.handle('plugin-uninstall', pluginCall(async (_e, id) => ({ list: await plugins.uninstall(String(id)) })));
+    ipcMain.handle('plugin-enable', pluginCall(async (_e, id, on) => ({ list: await plugins.setEnabled(String(id), !!on) })));
+    ipcMain.handle('plugin-action', pluginCall(async (_e, id, name) => ({ info: await plugins.action(String(id), String(name)), list: channelList() })));
     // 令牌：生成、复制。界面永远拿不到明文，复制由主进程直接写进剪贴板
     ipcMain.handle('channels-secret', async (_e, id, action) => {
-      const name = secretName(String(id));
-      if (!name) return { ok: false, list: channelList() };
-      if (action === 'generate') await secrets.save(name, crypto.randomBytes(24).toString('base64url').slice(0, 32));
-      else if (action === 'copy') {
-        const v = await secrets.read(name);
-        if (!v) return { ok: false, list: channelList() };
-        clipboard.writeText(v);
+      if (action === 'generate') {
+        const r = await plugins.secret(String(id), 'generate');
+        return { ok: r.ok, list: channelList() };
       }
-      return { ok: true, list: channelList() };
+      if (action === 'copy') {
+        const r = await plugins.secret(String(id), 'read');
+        if (r.ok) clipboard.writeText(r.value);
+        return { ok: r.ok, list: channelList() };
+      }
+      return { ok: false, list: channelList() };
     });
 
     // ---------- 生命网关 + 内嵌 DSH ----------
@@ -368,10 +381,10 @@ if (!app.requestSingleInstanceLock()) {
   // 退出前先关内核（最多等 5 秒），保证不留子进程
   let quitting = false;
   app.on('before-quit', (e) => {
-    if (quitting || (!dsh && !gateway)) return;
+    if (quitting || (!dsh && !gateway && !plugins)) return;
     e.preventDefault();
     quitting = true;
-    const done = (dsh ? dsh.stop() : Promise.resolve()).then(() => gateway?.stop());
+    const done = (plugins ? plugins.stopAll() : Promise.resolve()).then(() => (dsh ? dsh.stop() : undefined)).then(() => gateway?.stop());
     Promise.race([done, new Promise((r) => setTimeout(r, 5000))]).finally(() => app.quit());
   });
 }

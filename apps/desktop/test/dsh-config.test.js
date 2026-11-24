@@ -79,7 +79,10 @@ test('DSH 打包：内核运行要用到的每个包都写在 dependencies 里�
     assert.equal(pkg.dependencies[n], p.version, `${n}@${p.version} 要写进 dependencies（版本写死）`);
   }
   assert.ok(seen.size > 50, `依赖闭包有 ${seen.size} 个包`);
-  for (const n of Object.keys(pkg.dependencies)) assert.ok(seen.has(n), `dependencies 里的 ${n} 不是内核要用的，删掉`);
+  // 大肥鱼自己（不是内核）用到的运行时依赖：写在这里，版本同样写死
+  const APP_DEPENDENCIES = ['qrcode-generator']; // 微信扫码登录的二维码（MIT，无依赖）
+  for (const n of APP_DEPENDENCIES) assert.match(pkg.dependencies[n] || '', /^\d+\.\d+\.\d+$/, `${n} 要写进 dependencies（版本写死）`);
+  for (const n of Object.keys(pkg.dependencies)) assert.ok(seen.has(n) || APP_DEPENDENCIES.includes(n), `dependencies 里的 ${n} 不是内核要用的，删掉`);
 });
 
 test('DSH 配置：白名单里的插件都装在 package.json 里，版本写死', () => {

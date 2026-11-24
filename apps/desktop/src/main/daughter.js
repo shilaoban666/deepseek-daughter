@@ -737,6 +737,30 @@ class Daughter extends EventEmitter {
     return { blocked: scan.blocked, level: scan.level, findings: scan.findings, reply: scan.safeReply };
   }
 
+  /**
+   * 她在内容平台上看了一样东西（比如刷到一条抖音）。不调用模型：
+   * 记一条经历，话题变成兴趣（新话题会被记为“新发现”），好奇心按“刚看过新东西”重新计算。
+   * @returns {{record:object, interests:Array}}
+   */
+  watchContent({ platform = '', title = '', author = '', tags = [], url = '' } = {}) {
+    const now = this.now();
+    const where = { douyin: '抖音', bilibili: 'B 站', youtube: 'YouTube', xiaohongshu: '小红书' }[platform] || platform || '网上';
+    const cleanTitle = String(title || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+    const topics = (Array.isArray(tags) ? tags : []).map((t) => String(t).trim()).filter(Boolean).slice(0, 3);
+    const record = this.recordEpisode(`在${where}看了${author ? `「${String(author).slice(0, 40)}」的` : ''}：${cleanTitle || '一条视频'}${topics.length ? `（${topics.join('、')}）` : ''}`, {
+      at: now,
+      importance: 0.15,
+      source: { kind: 'content', platform, url: String(url || '').slice(0, 200) },
+      tags: [platform, ...topics].filter(Boolean),
+    });
+    const interests = topics.slice(0, 2).map((t) => personaModel.touchInterest(this.profile, t, 2, now)).filter(Boolean);
+    this.profile.lastContentAt = now;
+    this.persist();
+    this.emit('memory', this.memoryPayload());
+    this.emit('vitals', this.vitalsSnapshot(), []);
+    return { record, interests };
+  }
+
   // ---------- 主人管理记忆与人格 ----------
   /** 忘掉一条：只降强度、移进归档，原文保留，之后可以恢复 */
   forget(id) {

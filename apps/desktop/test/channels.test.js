@@ -1,4 +1,4 @@
-// 插件页（阶段 D）：平台清单、设置校验、加密存储
+// 插件页：平台清单、设置校验、安装状态、加密存储
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -24,13 +24,14 @@ function tmpStore() {
   return { store: new JsonStore(dir), dir, done: () => fs.rmSync(dir, { recursive: true, force: true }) };
 }
 
-test('插件：清单里有 8 个平台，聊天 2 个、内容 6 个', () => {
+test('插件：清单里有 8 个平台；QQ、微信、抖音现在就能装，其余以后开放', () => {
   assert.equal(registry.PLATFORMS.length, 8);
   assert.equal(registry.PLATFORMS.filter((p) => p.group === 'chat').length, 2);
   assert.equal(registry.PLATFORMS.filter((p) => p.group === 'content').length, 6);
-  assert.deepEqual(registry.PLATFORMS.filter((p) => p.availability === 'soon').map((p) => p.id), ['qq', 'wechat']);
+  assert.deepEqual(registry.PLATFORMS.filter((p) => p.availability === 'ready').map((p) => p.id), ['qq', 'wechat', 'douyin']);
   for (const p of registry.PLATFORMS) {
     assert.ok(p.name && p.desc && p.does.length && p.risk && p.fields.length, p.id);
+    if (p.availability === 'ready') assert.ok(p.version && p.install.length >= 3 && p.guide.length, `${p.id} 要有版本、安装步骤和接入步骤`);
   }
 });
 
@@ -45,21 +46,37 @@ test('插件：QQ 号必须是 5–12 位数字，群号列表里混进字母会
   assert.match(registry.validate('qq', { ownerQQ: '12345678', groups: '10001,abc' }).errors.groups, /abc/);
 });
 
-test('插件：端口必须在 1024–65535 之间，不填用默认 8643', () => {
-  assert.equal(registry.validate('qq', { ownerQQ: '12345678' }).values.port, 8643);
-  assert.match(registry.validate('qq', { ownerQQ: '12345678', port: 80 }).errors.port, /1024/);
-  assert.match(registry.validate('qq', { ownerQQ: '12345678', port: 70000 }).errors.port, /65535/);
-  assert.equal(registry.validate('qq', { ownerQQ: '12345678', port: '9000' }).values.port, 9000);
+test('插件：QQ 的 OneBot 地址只能是本机，默认 ws://127.0.0.1:3001', () => {
+  assert.equal(registry.validate('qq', { ownerQQ: '12345678' }).values.wsUrl, 'ws://127.0.0.1:3001');
+  assert.equal(registry.validate('qq', { ownerQQ: '12345678', wsUrl: 'ws://localhost:6700/' }).values.wsUrl, 'ws://localhost:6700');
+  for (const bad of ['ws://192.168.1.5:3001', 'http://127.0.0.1:3001', 'wss://example.com', 'ws://u:p@127.0.0.1:1', 'nonsense']) {
+    assert.match(registry.validate('qq', { ownerQQ: '12345678', wsUrl: bad }).errors.wsUrl, /本机/, bad);
+  }
 });
 
-test('插件：保存后显示状态从“还没设置”变成“已保存设置”；未排期的平台始终是“未开放”', () => {
-  assert.equal(registry.list({}).find((p) => p.id === 'qq').status, 'unset');
-  const saved = { qq: registry.validate('qq', { ownerQQ: '12345678' }).values, bilibili: { read: true, write: true } };
-  const l = registry.list(saved);
-  assert.equal(l.find((p) => p.id === 'qq').status, 'saved');
+test('插件：微信的本机 Hook 字段只在 Hook 模式下生效；端口、数量有范围', () => {
+  const ilink = registry.validate('wechat', {});
+  assert.equal(ilink.values.mode, 'ilink');
+  assert.equal(registry.validate('wechat', { mode: 'evil' }).values.mode, 'ilink', '不认识的模式退回默认');
+  assert.equal(registry.validate('wechat', { mode: 'hook', port: 80 }).ok, false);
+  assert.equal(registry.validate('wechat', { mode: 'hook' }).values.port, 11229);
+  assert.equal(registry.validate('douyin', {}).values.perSession, 6);
+  assert.match(registry.validate('douyin', { perSession: 99 }).errors.perSession, /1 到 20/);
+  assert.equal(registry.active(registry.byId('wechat').fields.find((f) => f.key === 'ownerWxid'), { mode: 'ilink' }), false);
+});
+
+test('插件：状态按“没装 → 已安装 → 打开”走；运行状态只给装了的插件', () => {
+  const runtime = (id) => ({ state: id === 'qq' ? 'online' : 'stopped' });
+  let l = registry.list({}, () => false, {}, runtime);
+  assert.equal(l.find((p) => p.id === 'qq').status, 'available');
+  assert.equal(l.find((p) => p.id === 'qq').runtime, null);
   assert.equal(l.find((p) => p.id === 'bilibili').status, 'planned');
-  assert.equal(l.find((p) => p.id === 'bilibili').values.write, true, '开关照样能保存');
-  assert.ok(l.every((p) => !['online', 'connecting'].includes(p.status)), '这一期没有任何平台会显示已连接');
+  l = registry.list({ qq: registry.validate('qq', { ownerQQ: '12345678' }).values }, () => false, { qq: { version: '1.0.0', installedAt: 1, enabled: true }, wechat: { version: '1.0.0', installedAt: 1, enabled: false } }, runtime);
+  assert.equal(l.find((p) => p.id === 'qq').status, 'enabled');
+  assert.equal(l.find((p) => p.id === 'qq').runtime.state, 'online');
+  assert.equal(l.find((p) => p.id === 'qq').configured, true);
+  assert.equal(l.find((p) => p.id === 'wechat').status, 'installed');
+  assert.ok(l.every((p) => p.install === undefined && Array.isArray(p.installSteps)), '安装步骤以 installSteps 给界面');
 });
 
 test('插件：返回给界面的数据里只有“令牌有没有”，没有令牌内容', async () => {

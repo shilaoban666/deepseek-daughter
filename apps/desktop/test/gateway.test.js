@@ -211,7 +211,7 @@ test('生命网关：记下最近请求的种类和耗时，不记内容', async
 
 const { parseMessagesRequest } = require('../src/main/gateway-parse');
 
-/** DSH 0.2.2 真实发出的请求的样子（大肥鱼在 2026-11-24 用假模型服务录下来的） */
+/** DSH 0.2.2 真实发出的请求的样子（大肥鱼在 2026-11-23 用假模型服务录下来的） */
 const MESSAGES_BODY = {
   model: 'deepseek-chat',
   stream: true,

@@ -1,0 +1,339 @@
+// 平台插件管理：安装（带进度）、卸载、开关、保存设置、运行、插件自己的动作。
+//
+// 插件代码都内置在大肥鱼里。“安装”做的是真实的检查和初始化（检查运行环境和网络、建数据目录、生成令牌、
+// 准备独立的浏览器空间），每一步通过 onProgress 报给界面画进度条。装好的插件记在 settings.plugins 里：
+//   { [id]: { version, installedAt, enabled } }
+// 设置还是存在 settings.channels[id]（和以前一样），令牌这类东西存在 secrets 里（系统加密）。
+// 只有“已安装并打开”的插件才会运行、才会碰网络。
+
+const { EventEmitter } = require('events');
+const fs = require('fs');
+const path = require('path');
+const dns = require('dns');
+const crypto = require('crypto');
+
+const registry = require('../channels/registry');
+const { QQOneBot } = require('./qq-onebot');
+const { WechatILink } = require('./wechat-ilink');
+const { WechatChannel } = require('../channels/wechat-onebot');
+const { Douyin, PARTITION } = require('./douyin');
+
+const STEP_MIN_MS = 350; // 每一步至少停这么久，进度条看得清
+const HOSTS = { wechat: 'ilinkai.weixin.qq.com', douyin: 'www.douyin.com' };
+
+/** 插件自己的数据文件（游标、看过的视频这类不敏感的状态） */
+function jsonFile(file) {
+  return {
+    read() {
+      try {
+        return JSON.parse(fs.readFileSync(file, 'utf8'));
+      } catch {
+        return {};
+      }
+    },
+    write(data) {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      const tmp = `${file}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(data, null, 2));
+      fs.renameSync(tmp, file);
+    },
+  };
+}
+
+/** 二维码：链接 → SVG */
+function qrSvg(text) {
+  const qrcode = require('qrcode-generator');
+  const q = qrcode(0, 'M');
+  q.addData(String(text));
+  q.make();
+  return q.createSvgTag({ cellSize: 4, margin: 2, scalable: true });
+}
+
+function lookup(host, timeoutMs = 6000) {
+  return Promise.race([
+    dns.promises.lookup(host),
+    new Promise((_, reject) => setTimeout(() => reject(new Error('超时')), timeoutMs)),
+  ]);
+}
+
+/**
+ * @param {object} deps
+ * @param {{load:Function, save:Function}} deps.store  settings.json 所在的存储
+ * @param {{read:Function, save:Function, has:Function}} deps.secrets
+ * @param {()=>object|null} deps.daughter
+ * @param {string} deps.dataDir  <userData>/plugins
+ * @param {{BrowserWindow:any, session:any}} [deps.electron]
+ */
+function createPluginManager({ store, secrets, daughter, dataDir, electron = null, log = () => {}, resolveHost = lookup, renderQr = qrSvg, stepMinMs = STEP_MIN_MS, factories = {} } = {}) {
+  const ev = new EventEmitter();
+  const runtimes = new Map(); // id → 运行中的插件
+  const installing = new Map(); // id → 进度
+  const raw = () => store.load('settings', {});
+  const installedOf = () => raw().plugins || {};
+  const configOf = (id) => ({ ...registry.validate(id, {}).values, ...(raw().channels?.[id] || {}) });
+  const secretName = (id, key) => `channel:${id}:${key}`;
+
+  function runtimeInfo(id) {
+    const r = runtimes.get(id);
+    if (installing.has(id)) return { state: 'installing', progress: installing.get(id) };
+    if (!r) return { state: 'stopped' };
+    const info = r.info();
+    // 本机 Hook 版微信的状态字段叫 status，统一一下
+    return info.state ? info : { ...info, state: info.status === 'connected' ? 'online' : info.status };
+  }
+
+  function list() {
+    return registry.list(raw().channels || {}, (n) => secrets.has(n), installedOf(), runtimeInfo);
+  }
+
+  function writeInstalled(id, value) {
+    const s = raw();
+    s.plugins = { ...(s.plugins || {}) };
+    if (value) s.plugins[id] = value;
+    else delete s.plugins[id];
+    store.save('settings', s);
+  }
+
+  // ---------- 安装 ----------
+  const STEP_ACTIONS = {
+    async runtime() {
+      if (typeof globalThis.WebSocket !== 'function') throw new Error('这个版本的运行环境没有 WebSocket');
+    },
+    async data(id) {
+      fs.mkdirSync(path.join(dataDir, id), { recursive: true });
+    },
+    async token(id) {
+      const name = secretName(id, 'token');
+      if (!secrets.has(name)) await secrets.save(name, crypto.randomBytes(24).toString('base64url').slice(0, 32));
+    },
+    async network(id) {
+      try {
+        await resolveHost(HOSTS[id]);
+      } catch (err) {
+        throw new Error(`连不上 ${HOSTS[id]}（${err.code || err.message}），检查一下网络`);
+      }
+    },
+    async qr() {
+      if (!/^<svg/.test(renderQr('https://example.com/dafeiyu'))) throw new Error('二维码画不出来');
+    },
+    async partition() {
+      if (!electron?.session) throw new Error('这个运行环境不能开浏览器窗口');
+      electron.session.fromPartition(PARTITION);
+    },
+    async core(id) {
+      const d = daughter();
+      if (!d) throw new Error('她的生命核心还没准备好');
+      const need = id === 'douyin' ? 'watchContent' : 'replyFrom';
+      if (typeof d[need] !== 'function') throw new Error(`生命核心缺少 ${need}`);
+    },
+  };
+
+  async function install(id, onProgress = () => {}) {
+    const def = registry.byId(id);
+    if (!def || def.availability !== 'ready') throw new Error('这个插件还不能安装');
+    if (installing.has(id)) throw new Error('正在安装');
+    if (installedOf()[id]) return list();
+    const steps = def.install || [];
+    const report = (index, extra = {}) => {
+      const p = { id, index, total: steps.length, key: steps[index]?.key || 'done', label: steps[index]?.label || '安装完成', pct: Math.round((index / steps.length) * 100), ...extra };
+      installing.set(id, p);
+      onProgress(p);
+      ev.emit('progress', p);
+    };
+    try {
+      for (let i = 0; i < steps.length; i++) {
+        report(i);
+        const t0 = Date.now();
+        await STEP_ACTIONS[steps[i].key](id);
+        const left = stepMinMs - (Date.now() - t0);
+        if (left > 0) await new Promise((r) => setTimeout(r, left));
+      }
+      writeInstalled(id, { version: def.version, installedAt: Date.now(), enabled: false });
+      report(steps.length, { pct: 100, done: true });
+      log('info', `[plugins] 装好了 ${def.name}`);
+      return list();
+    } catch (err) {
+      const p = installing.get(id);
+      const failed = { ...(p || { id, index: 0, total: steps.length }), error: err.message };
+      onProgress(failed);
+      ev.emit('progress', failed);
+      throw err;
+    } finally {
+      installing.delete(id);
+    }
+  }
+
+  async function uninstall(id) {
+    await stopOne(id);
+    const s = raw();
+    if (s.plugins) delete s.plugins[id];
+    if (s.channels) delete s.channels[id];
+    store.save('settings', s);
+    const def = registry.byId(id);
+    if (def?.secret) await secrets.save(secretName(id, def.secret.key), '');
+    if (id === 'wechat') await secrets.save(secretName('wechat', 'botToken'), '');
+    if (id === 'douyin' && electron?.session) await electron.session.fromPartition(PARTITION).clearStorageData().catch(() => {});
+    fs.rmSync(path.join(dataDir, id), { recursive: true, force: true });
+    log('info', `[plugins] 卸载了 ${def?.name || id}`);
+    return list();
+  }
+
+  // ---------- 运行 ----------
+  async function create(id) {
+    const d = daughter();
+    const cfg = configOf(id);
+    const pluginLog = (level, msg) => log(level, msg);
+    if (factories[id]) return factories[id]({ daughter: d, config: cfg });
+    if (id === 'qq') {
+      if (!cfg.ownerQQ) throw new Error('先在设置里填你的 QQ 号');
+      return new QQOneBot({ daughter: d, log: pluginLog, config: { wsUrl: cfg.wsUrl, token: await secrets.read(secretName('qq', 'token')), ownerQQ: cfg.ownerQQ, groups: cfg.groups || [], atOnly: cfg.atOnly !== false } });
+    }
+    if (id === 'wechat' && cfg.mode === 'hook') {
+      const ch = new WechatChannel({
+        daughter: d,
+        log: (m) => log('warn', m),
+        config: { ownerWxid: cfg.ownerWxid || '', whitelist: { private: cfg.private || [], groups: cfg.groups || [] }, server: { host: '127.0.0.1', port: cfg.port || 11229, path: '/ws', token: '' } },
+      });
+      return ch;
+    }
+    if (id === 'wechat') {
+      return new WechatILink({
+        daughter: d,
+        log: pluginLog,
+        renderQr,
+        state: jsonFile(path.join(dataDir, 'wechat', 'state.json')),
+        token: { get: () => secrets.read(secretName('wechat', 'botToken')), set: (v) => secrets.save(secretName('wechat', 'botToken'), v) },
+      });
+    }
+    if (id === 'douyin') {
+      if (!electron) throw new Error('这个运行环境不能开浏览器窗口');
+      return new Douyin({ daughter: d, electron, log: pluginLog, config: cfg, state: jsonFile(path.join(dataDir, 'douyin', 'state.json')) });
+    }
+    throw new Error('没有这个插件');
+  }
+
+  async function startOne(id) {
+    await stopOne(id);
+    let r;
+    try {
+      r = await create(id);
+    } catch (err) {
+      ev.emit('status', id, { state: 'error', lastError: err.message });
+      throw err;
+    }
+    runtimes.set(id, r);
+    r.on('status', () => ev.emit('status', id, runtimeInfo(id)));
+    await r.start();
+    ev.emit('status', id, runtimeInfo(id));
+  }
+
+  async function stopOne(id) {
+    const r = runtimes.get(id);
+    if (!r) return;
+    runtimes.delete(id);
+    await r.stop().catch((err) => log('warn', `[plugins] 停止 ${id} 出错：${err.message}`));
+    ev.emit('status', id, runtimeInfo(id));
+  }
+
+  async function setEnabled(id, on) {
+    const inst = installedOf()[id];
+    if (!inst) throw new Error('还没安装');
+    if (on) {
+      await startOne(id); // 起不来（比如没填 QQ 号）就不记成打开
+      writeInstalled(id, { ...inst, enabled: true });
+    } else {
+      writeInstalled(id, { ...inst, enabled: false });
+      await stopOne(id);
+    }
+    return list();
+  }
+
+  async function saveConfig(id, values) {
+    const res = registry.validate(String(id), values || {});
+    if (!res.ok) return { ok: false, errors: res.errors, list: list() };
+    const s = raw();
+    s.channels = { ...(s.channels || {}), [id]: res.values };
+    store.save('settings', s);
+    // 开着的插件按新设置重启
+    if (installedOf()[id]?.enabled) await startOne(id).catch((err) => log('warn', `[plugins] ${id} 按新设置重启失败：${err.message}`));
+    return { ok: true, list: list() };
+  }
+
+  /** 插件自己的动作：微信扫码、抖音登录和刷、QQ 重连 */
+  async function action(id, name) {
+    const r = runtimes.get(id);
+    if (!r) throw new Error('先打开这个插件');
+    const allowed = { qq: ['reconnect'], wechat: ['login', 'cancel-login', 'logout'], douyin: ['login', 'watch', 'show', 'logout'] }[id] || [];
+    if (!allowed.includes(name)) throw new Error('没有这个操作');
+    if (name === 'reconnect') {
+      await startOne(id);
+      return runtimeInfo(id);
+    }
+    if (name === 'login') {
+      if (typeof r.login !== 'function') throw new Error('本机 Hook 模式不用扫码');
+      await r.login();
+    } else if (name === 'cancel-login') r.cancelLogin();
+    else if (name === 'logout') await r.logout();
+    else if (name === 'watch') r.watch().catch((err) => log('warn', `[douyin] ${err.message}`));
+    else if (name === 'show') r.showWindow();
+    return runtimeInfo(id);
+  }
+
+  /** 开机：把已经打开的插件跑起来 */
+  async function startAll() {
+    for (const [id, inst] of Object.entries(installedOf())) {
+      if (!inst.enabled || !registry.byId(id)) continue;
+      await startOne(id).catch((err) => log('warn', `[plugins] ${id} 没能启动：${err.message}`));
+    }
+  }
+
+  async function stopAll() {
+    await Promise.all([...runtimes.keys()].map((id) => stopOne(id)));
+  }
+
+  /** 她主动找主人：发到每个打开了、并且允许主动消息的聊天插件 */
+  function sendOwner(text) {
+    const out = [];
+    for (const [id, r] of runtimes) {
+      if (typeof r.sendOwner !== 'function' || configOf(id).proactive === false) continue;
+      out.push(
+        r.sendOwner(text).catch((err) => log('warn', `[${id}] 主动消息失败：${err.message}`)),
+      );
+    }
+    return Promise.all(out);
+  }
+
+  /** 令牌：生成、读出来复制（界面拿不到明文，复制由主进程写剪贴板） */
+  async function secret(id, act) {
+    const def = registry.byId(id);
+    if (!def?.secret) return { ok: false };
+    const name = secretName(id, def.secret.key);
+    if (act === 'generate') {
+      await secrets.save(name, crypto.randomBytes(24).toString('base64url').slice(0, 32));
+      if (installedOf()[id]?.enabled) await startOne(id).catch(() => {});
+      return { ok: true };
+    }
+    if (act === 'read') {
+      const v = await secrets.read(name);
+      return v ? { ok: true, value: v } : { ok: false };
+    }
+    return { ok: false };
+  }
+
+  return {
+    list,
+    install,
+    uninstall,
+    setEnabled,
+    saveConfig,
+    action,
+    startAll,
+    stopAll,
+    sendOwner,
+    secret,
+    runtimeInfo,
+    on: (name, fn) => ev.on(name, fn),
+  };
+}
+
+module.exports = { createPluginManager, jsonFile, qrSvg };

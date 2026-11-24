@@ -16,6 +16,11 @@ contextBridge.exposeInMainWorld('fish', {
   channelsList: () => ipcRenderer.invoke('channels-list'),
   channelsSave: (id, values) => ipcRenderer.invoke('channels-save', id, values),
   channelsSecret: (id, action) => ipcRenderer.invoke('channels-secret', id, action),
+  // 平台插件：安装（进度通过 onPluginProgress 推过来）、卸载、开关、插件自己的动作（扫码、登录、刷）
+  pluginInstall: (id) => ipcRenderer.invoke('plugin-install', id),
+  pluginUninstall: (id) => ipcRenderer.invoke('plugin-uninstall', id),
+  pluginEnable: (id, on) => ipcRenderer.invoke('plugin-enable', id, on),
+  pluginAction: (id, name) => ipcRenderer.invoke('plugin-action', id, name),
   // 内嵌的 DSH 内核：状态、启动、停止、重启、通过内核说一句话
   dshStatus: () => ipcRenderer.invoke('dsh-status'),
   dshStart: () => ipcRenderer.invoke('dsh-start'),
@@ -24,6 +29,8 @@ contextBridge.exposeInMainWorld('fish', {
   dshSay: (text) => ipcRenderer.invoke('dsh-say', text),
   onDsh: on('dsh'),
   onChannelMessage: on('channel-message'),
+  onPluginProgress: on('plugin-progress'),
+  onPluginStatus: on('plugin-status'),
   send: (text) => ipcRenderer.invoke('send', text),
   saveSettings: (s) => ipcRenderer.invoke('save-settings', s),
   // 记忆：忘掉（归档）、恢复、彻底删除、改内容、处理矛盾

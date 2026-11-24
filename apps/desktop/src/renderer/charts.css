@@ -367,6 +367,69 @@
 .plat-badge.saved { color: var(--green); border: 1px solid rgba(61, 220, 151, .5); background: rgba(61, 220, 151, .1); }
 .plat-badge.later { color: var(--faint); border: 1px dashed var(--line2); }
 
+/* 平台插件：安装按钮、进度条、详情页 */
+.plat-card { outline: none; }
+.plug-add { position: absolute; right: 12px; bottom: 12px; z-index: 2; width: 34px; height: 34px; border-radius: 50%; border: 1px solid color-mix(in srgb, var(--pc) 70%, transparent); background: color-mix(in srgb, var(--pc) 22%, #0b1426); color: #fff; font: 500 20px/1 var(--sans); display: grid; place-items: center; transition: transform .15s, background .15s, box-shadow .15s; }
+.plug-add:hover, .plug-add:focus-visible { transform: scale(1.08); background: color-mix(in srgb, var(--pc) 40%, #0b1426); box-shadow: 0 0 0 4px color-mix(in srgb, var(--pc) 22%, transparent); outline: none; }
+.plug-add:disabled { opacity: .6; cursor: progress; transform: none; }
+.plug-prog { display: grid; gap: 5px; margin-top: 8px; min-width: 180px; }
+.plug-prog-t { font-size: 12px; color: var(--cyan); }
+.plug-prog.bad .plug-prog-t { color: var(--pink); }
+.plug-prog-bar { height: 6px; border-radius: 3px; background: rgba(127, 178, 255, .12); overflow: hidden; }
+.plug-prog-bar i { display: block; height: 100%; border-radius: 3px; background: linear-gradient(90deg, color-mix(in srgb, var(--pc, var(--cyan)) 60%, transparent), var(--pc, var(--cyan))); transition: width .35s ease; }
+.plug-prog.bad .plug-prog-bar i { background: var(--pink); }
+.plug-detail { display: grid; gap: 12px; animation: plug-in .18s ease; }
+@keyframes plug-in { from { opacity: 0; transform: translateY(6px); } }
+.plug-back { justify-self: start; font-size: 13px; }
+.plug-head { position: relative; display: flex; align-items: center; gap: 14px; padding: 16px 18px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); overflow: hidden; }
+.plug-head::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--pc); }
+.plug-head::after { content: ''; position: absolute; right: -60px; top: -80px; width: 240px; height: 240px; border-radius: 50%; background: radial-gradient(circle, color-mix(in srgb, var(--pc) 18%, transparent), transparent 70%); pointer-events: none; }
+.plug-head .plat-mark { width: 52px; height: 52px; font-size: 20px; border-radius: 12px; }
+.plug-title { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
+.plug-title b { font-size: 18px; font-weight: 500; }
+.plug-head-act { position: relative; z-index: 1; display: flex; align-items: center; gap: 10px; }
+.plug-head-act .plug-prog { width: 240px; margin: 0; }
+.plug-cols { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 12px; align-items: start; }
+.plug-main, .plug-side { display: grid; gap: 12px; }
+.plug-sec { padding: 14px 16px; }
+.plug-sec h4 { margin: 0 0 10px; font-size: 12px; font-weight: 600; letter-spacing: 1px; color: var(--dim); }
+.plug-sec h4:empty { display: none; }
+.plug-sec .guide { font-size: 12.5px; }
+.plug-login { margin-top: 8px; }
+.plug-form .field { margin: 8px 0 2px; }
+.plug-form .field em { font-style: normal; color: var(--amber); font-size: 11px; }
+.plug-form input[aria-invalid="true"] { border-color: var(--pink); }
+.plug-form details { margin-top: 8px; }
+.plug-form summary { cursor: pointer; color: var(--dim); font-size: 12px; }
+.plug-save { display: flex; align-items: center; gap: 10px; margin-top: 12px; flex-wrap: wrap; }
+.plug-live-st { font-size: 14px; margin-bottom: 8px; }
+.plug-live-empty { font-size: 13px; color: var(--dim); }
+.plug-counts { display: flex; gap: 16px; flex-wrap: wrap; font-size: 12px; color: var(--dim); margin: 6px 0 10px; }
+.plug-counts b { color: var(--text); font: 500 14px var(--mono); }
+#plug-live .btns { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0; }
+.plug-qr { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; }
+.plug-qr-img { width: 176px; height: 176px; padding: 8px; border-radius: 8px; background: #fff; flex: none; }
+.plug-qr-img svg { width: 100%; height: 100%; display: block; }
+.plug-qr b { display: block; font-weight: 500; margin-bottom: 4px; }
+.plug-sub { margin: 12px 0 6px; font-size: 12px; font-weight: 500; color: var(--dim); }
+.plug-watched { margin: 0; padding-left: 18px; display: grid; gap: 6px; font-size: 12.5px; }
+.plug-watched li { display: grid; gap: 1px; }
+.plug-watched a { cursor: pointer; }
+.plug-log { margin-top: 10px; }
+.plug-log summary { cursor: pointer; color: var(--dim); font-size: 12px; }
+.ghost.danger { color: var(--pink); border-color: rgba(239, 111, 142, .45); }
+.ghost.danger:hover { background: rgba(239, 111, 142, .1); color: #ffc2d0; }
+.switch { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; user-select: none; }
+.switch input { position: absolute; opacity: 0; pointer-events: none; }
+.switch span { position: relative; width: 42px; height: 24px; border-radius: 12px; background: rgba(127, 178, 255, .16); border: 1px solid var(--line2); transition: background .15s; }
+.switch span::after { content: ''; position: absolute; left: 3px; top: 3px; width: 16px; height: 16px; border-radius: 50%; background: var(--dim); transition: transform .15s, background .15s; }
+.switch input:checked + span { background: color-mix(in srgb, var(--pc, var(--cyan)) 45%, transparent); border-color: var(--pc, var(--cyan)); }
+.switch input:checked + span::after { transform: translateX(18px); background: #fff; }
+.switch input:focus-visible + span { box-shadow: 0 0 0 3px rgba(79, 214, 255, .3); }
+.switch input:disabled + span { opacity: .5; }
+.switch b { font-size: 12px; font-weight: 500; color: var(--dim); }
+@media (max-width: 900px) { .plug-cols { grid-template-columns: minmax(0, 1fr); } }
+
 /* 设置页 */
 .set-start { display: grid; gap: 10px; border-color: rgba(79, 214, 255, .3); background: linear-gradient(90deg, rgba(79, 214, 255, .07), transparent 70%), var(--panel); }
 .set-start.all { border-color: rgba(61, 220, 151, .35); background: linear-gradient(90deg, rgba(61, 220, 151, .07), transparent 70%), var(--panel); }

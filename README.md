@@ -111,7 +111,7 @@
 <td><img src="docs/images/shots/kernel.jpg" alt="内核"><br><div align="center"><b>内核</b><br><sub>内嵌的 DSH，通过生命网关和她的大脑接通</sub></div></td>
 </tr>
 <tr>
-<td><img src="docs/images/shots/plugins-qq.jpg" alt="平台插件"><br><div align="center"><b>平台插件</b><br><sub>QQ、微信的设置已经能填，连接功能下一版开放</sub></div></td>
+<td><img src="docs/images/shots/plugins-qq.jpg" alt="平台插件"><br><div align="center"><b>平台插件</b><br><sub>QQ、微信、抖音点 + 一键安装，详情页里登录和设置</sub></div></td>
 <td><img src="docs/images/shots/plugins.jpg" alt="平台插件总览"><br><div align="center"><b>全部平台</b><br><sub>QQ、微信和 6 个内容平台，一张卡片一个</sub></div></td>
 </tr>
 </table>
@@ -228,9 +228,9 @@ apps/desktop/
 | **v0.1** | 生命核心：大脑、身体、记忆、驱力、人格、免疫 | ✅ 完成 |
 | **v0.2** | 生命控制台：八个板块、3D 全息大脑、意识海、身心闭环 | ✅ 完成 |
 | **[v0.3](https://github.com/shilaoban666/deepseek-daughter/releases/tag/v0.3.0)** | 鲸鱼娘角色、内嵌 DSH 内核与生命网关、插件页、Electron 45 | ✅ 当前版本 |
-| **[v0.4](https://github.com/shilaoban666/deepseek-daughter/milestone/2)** | 住进 QQ 和微信：私聊、群聊隐私隔离、在 QQ 上主动找你 | 🚧 下一个 |
+| **[v0.4](https://github.com/shilaoban666/deepseek-daughter/milestone/2)** | 平台插件一键安装：QQ（OneBot v11）、微信扫码、抖音；DSH 内核升到 0.2.2 | 🚧 进行中 |
 | **[v0.5](https://github.com/shilaoban666/deepseek-daughter/milestone/3)** | 内容消费：自己读小说、看 B 站，把看到的讲给你听 | 📋 计划中 |
-| **[v0.6](https://github.com/shilaoban666/deepseek-daughter/milestone/4)** | 社交平台与审核队列：小红书、抖音、X、YouTube，发言先过你 | 📋 计划中 |
+| **[v0.6](https://github.com/shilaoban666/deepseek-daughter/milestone/4)** | 社交平台与审核队列：小红书、X、YouTube，抖音留言，发言先过你 | 📋 计划中 |
 | **[v1.0](https://github.com/shilaoban666/deepseek-daughter/milestone/5)** | 桌宠与房间、首次启动引导、自动更新 | 📋 计划中 |
 
 每个版本要做的事都拆成了 Issue，挂在对应的 [里程碑](https://github.com/shilaoban666/deepseek-daughter/milestones) 下面。更新记录见 [CHANGELOG](CHANGELOG.md)，完整的任务清单见 [执行计划](docs/执行计划.md)。
@@ -289,7 +289,7 @@ npm run simulate    # 模拟时钟快进 7 天：吃饭、睡觉、想法分布�
 
 ## ⚠️ 风险声明
 
-- 平台自动化（QQ、微信、B 站等）可能触发风控，**封号风险由使用者自己承担**。本项目目前还没有接通这些平台；接入后会默认只读、发言默认要你同意。
+- 平台自动化（QQ、微信、B 站等）可能触发风控，**封号风险由使用者自己承担**。QQ、微信、抖音插件默认不打开，内容平台默认只看不说，发言要你同意。见 [docs/平台插件.md](docs/平台插件.md)。
 - 所有记忆和登录状态只存在本机。请自己保管好 API Key 和数据目录。
 - 如果你把本项目做成面向公众的在线服务，需要按当地法规完成生成式 AI 服务备案，并做好内容安全和未成年人保护。
 
