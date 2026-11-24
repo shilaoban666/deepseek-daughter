@@ -22,8 +22,13 @@ const STATE_TEXT = {
   'needs-check': '需要你看一下',
   installing: '安装中…',
   disabled: '没打开',
+  'not-installed': '还没下载',
+  downloading: '下载中…',
+  starting: '启动中…',
+  ready: '已登录',
+  stopping: '停止中…',
 };
-const STATE_CLASS = { online: 'online', idle: 'online', watching: 'online', connecting: 'connecting', installing: 'connecting', waiting: 'connecting', qr: 'connecting', scanned: 'connecting', error: 'error', stale: 'error', 'needs-check': 'error', 'logged-out': 'saved' };
+const STATE_CLASS = { online: 'online', ready: 'online', idle: 'online', watching: 'online', connecting: 'connecting', installing: 'connecting', downloading: 'connecting', starting: 'connecting', stopping: 'connecting', waiting: 'connecting', qr: 'connecting', scanned: 'connecting', error: 'error', stale: 'error', 'needs-check': 'error', 'logged-out': 'saved', 'not-installed': 'saved' };
 
 let platforms = null; // 主进程给的清单
 let loading = null;
@@ -31,6 +36,10 @@ let detailId = null; // 打开的详情页
 const drafts = {}; // 还没保存的输入：页面每次心跳都会重画，不能把用户刚输入的弄丢
 const errors = {}; // 每个平台每个字段的错误
 const progress = {}; // 安装进度 {id: {index,total,label,pct,error}}
+let qqDetected = null; // 探测到的本机协议端列表
+let qqDetecting = false;
+let qqTestDraft = { kind: 'private', target: '', text: '你好，这是一条测试消息' };
+let qqAgoTimer = null;
 let subscribed = false;
 let currentEl = null, currentCtx = null;
 
@@ -99,16 +108,23 @@ function field(p, f) {
   const err = errors[p.id]?.[f.key];
   const id = `ch-${p.id}-${f.key}`;
   const errHtml = `<div class="field-err" id="${id}-err" ${err ? '' : 'hidden'}>${esc(err || '')}</div>`;
+  const hintText = f.hint
+    ? f.hint.replace('{reversePort}', d.reversePort || f.default || 8643).replace('{postPort}', d.postPort || f.default || 8644)
+    : '';
+  const hintUrl = hintText.match(/https?:\/\/\S+|wss?:\/\/\S+/)?.[0] || '';
+  const hintHtml = hintText
+    ? `<div class="dim sm plug-hint">${esc(hintText)}${hintUrl ? ` <button type="button" class="link" data-copy-text="${esc(hintUrl)}">复制</button>` : ''}</div>`
+    : '';
   if (f.type === 'bool') {
-    return `<label class="toggle"><input type="checkbox" id="${id}" data-field="${f.key}" ${d[f.key] ? 'checked' : ''}><span>${esc(f.label)}</span></label>`;
+    return `<label class="toggle"><input type="checkbox" id="${id}" data-field="${f.key}" ${d[f.key] ? 'checked' : ''}><span>${esc(f.label)}</span></label>${hintHtml}`;
   }
   if (f.type === 'choice') {
-    return `<label class="field" for="${id}"><span>${esc(f.label)}</span><select id="${id}" data-field="${f.key}">${f.options.map(([k, label]) => `<option value="${esc(k)}" ${d[f.key] === k ? 'selected' : ''}>${esc(label)}</option>`).join('')}</select></label>`;
+    return `<label class="field" for="${id}"><span>${esc(f.label)}</span><select id="${id}" data-field="${f.key}">${f.options.map(([k, label]) => `<option value="${esc(k)}" ${d[f.key] === k ? 'selected' : ''}>${esc(label)}</option>`).join('')}</select></label>${hintHtml}`;
   }
   const value = d[f.key] ?? '';
   const numeric = ['port', 'digits', 'int'].includes(f.type);
   return `<label class="field" for="${id}"><span>${esc(f.label)}${f.required ? ' <em>必填</em>' : ''}</span>
-    <input id="${id}" data-field="${f.key}" value="${esc(value)}" placeholder="${esc(f.placeholder || (f.default != null && typeof f.default !== 'boolean' ? String(f.default) : ''))}" ${numeric ? 'inputmode="numeric"' : ''} autocomplete="off" aria-describedby="${id}-err" aria-invalid="${err ? 'true' : 'false'}"></label>${errHtml}`;
+    <input id="${id}" data-field="${f.key}" value="${esc(value)}" placeholder="${esc(f.placeholder || (f.default != null && typeof f.default !== 'boolean' ? String(f.default) : ''))}" ${numeric ? 'inputmode="numeric"' : ''} autocomplete="off" aria-describedby="${id}-err" aria-invalid="${err ? 'true' : 'false'}"></label>${hintHtml}${errHtml}`;
 }
 
 function guideHtml(p) {
@@ -176,7 +192,220 @@ function headAction(p) {
   return `<label class="switch" title="${p.enabled ? '关掉' : '打开'}"><input type="checkbox" data-enable ${p.enabled ? 'checked' : ''}><span></span><b>${p.enabled ? '已打开' : '没打开'}</b></label>`;
 }
 
+// ---------- QQ 专属详情页（对照 qq-bridge 控制台结构） ----------
+const splitListUi = (v) => String(Array.isArray(v) ? v.join(',') : v ?? '').split(/[,，、\s]+/).map((x) => x.trim()).filter(Boolean);
+const qqAgoText = (ts) => (ts ? `最近一次收到事件：${Math.max(0, Math.floor((Date.now() - ts) / 1000))} 秒前` : '还没收到上游事件');
+const ACT_TAG = { in: '收到', out: '回复', ignored: '只记下', blocked: '拦下', conn: '连接', error: '出错' };
+
+function qqOverviewHtml(p) {
+  const r = p.runtime || { state: 'stopped' };
+  const st = p.enabled ? statusOf(p) : { key: 'off', text: '没打开' };
+  const c = r.counts || { received: 0, replied: 0, ignored: 0, blocked: 0 };
+  const impl = r.impl?.name
+    ? `${r.impl.name}${r.impl.version ? ` ${r.impl.version}` : ''}`
+    : (draftOf(p).provider === 'builtin' ? '内置 LuckyLilliaBot' : '其他协议端');
+  const selfText = r.self?.user_id ? `${r.self.nickname || '小号'}（${r.self.user_id}）` : '还没连上';
+  return `<div class="qq-cards">
+    <div class="p qq-card">
+      <div class="qq-card-k">连接</div>
+      <div class="plat-st st-${st.key}">${['connecting', 'installing'].includes(st.key) ? '<i class="dot"></i>' : ''}${esc(st.text)}</div>
+      <div class="dim sm qq-mono">${esc(r.endpoint || '保存并打开开关后开始连接')}</div>
+      ${r.lastError && st.key !== 'error' ? `<div class="dr-error">${esc(r.lastError)}</div>` : ''}
+    </div>
+    <div class="p qq-card">
+      <div class="qq-card-k">协议端</div>
+      <div class="qq-card-v">${esc(impl)}</div>
+      <div class="dim sm" data-qq-ago="${r.lastEventAt || 0}">${esc(qqAgoText(r.lastEventAt))}</div>
+    </div>
+    <div class="p qq-card">
+      <div class="qq-card-k">登录的 QQ</div>
+      <div class="qq-card-v">${esc(selfText)}</div>
+      <div class="dim sm">${p.enabled ? (r.state === 'online' ? '运行正常 · 接收中' : '等待协议端就绪') : '打开右上角开关后登录'}</div>
+    </div>
+    <div class="p qq-card">
+      <div class="qq-card-k">今天</div>
+      <div class="qq-counts">
+        <span>收到 <b>${c.received || 0}</b></span>
+        <span>回复 <b>${c.replied || 0}</b></span>
+        <span>只记下 <b>${c.ignored || 0}</b></span>
+        <span>拦下 <b>${c.blocked || 0}</b></span>
+      </div>
+    </div>
+  </div>`;
+}
+
+function qqBuiltinLiveHtml(p) {
+  const b = p.runtime?.builtin || { state: 'not-installed', installed: false, license: 'GPL-2.0', repo: 'https://github.com/LLOneBot/LuckyLilliaBot' };
+  const pr = progress['qq-llbot'];
+  if (pr && !pr.error && !pr.done) {
+    return `<div class="plug-prog" data-prog="qq-llbot"><span class="plug-prog-t">${esc(pr.label || '下载中…')}</span><span class="plug-prog-bar"><i style="width:${pr.pct}%"></i></span></div>`;
+  }
+  if (!b.installed) {
+    const err = pr?.error ? `<div class="dr-error">${esc(pr.error)}</div>` : '';
+    return `${err}
+      <div class="dim sm">大小 ${esc(p.builtin?.size || '约 91 MB')} · 许可 ${esc(b.license || 'GPL-2.0')} · <button type="button" class="link" data-ext="${esc(b.repo)}">官方仓库</button></div>
+      <div class="btns"><button type="button" class="primary" data-qq-act="builtin-install">下载并开启</button></div>`;
+  }
+  const st = b.state || 'stopped';
+  const stText = STATE_TEXT[st] || st;
+  const stCls = STATE_CLASS[st] || 'saved';
+  const running = ['starting', 'qr', 'ready'].includes(st);
+  const qrImg = b.qr?.dataUrl ? `<img src="${esc(b.qr.dataUrl)}" alt="QQ 登录二维码">` : (b.qr?.svg || '');
+  return `
+    <div class="plat-st st-${stCls}">${['starting', 'downloading', 'stopping', 'qr'].includes(st) ? '<i class="dot"></i>' : ''}${esc(stText)}${b.version ? ` · v${esc(b.version)}` : ''}${b.fromApi === false ? '（内置记录版本）' : ''}</div>
+    ${b.detail ? `<div class="dim sm">${esc(b.detail)}</div>` : ''}
+    ${b.self?.user_id ? `<div class="dim sm">已登录：${esc(b.self.nickname || '')}（${esc(b.self.user_id)}）</div>` : ''}
+    ${b.qr ? `<div class="plug-qr"><div class="plug-qr-img">${qrImg}</div><div><b>用 QQ 小号扫码登录</b><div class="dim sm">也可以点下方“打开管理界面”在网页里扫码。</div></div></div>` : ''}
+    <div class="btns">
+      ${running ? `<button type="button" class="btn" data-qq-act="builtin-stop">停止</button>` : `<button type="button" class="primary" data-qq-act="builtin-start">启动</button>`}
+      <button type="button" class="btn" data-qq-act="builtin-webui">打开管理界面</button>
+      <button type="button" class="btn" data-qq-act="builtin-logs">查看日志</button>
+    </div>
+    ${!running && st === 'stopped' ? '<div class="dim sm">如果之前拉起了 QQ 窗口，需要的话请自己关掉。</div>' : ''}`;
+}
+
+function qqActivityHtml(p) {
+  const list = [...(p.runtime?.activity || [])].reverse();
+  if (!list.length) return '<div class="dim sm">还没有活动记录。收到或发出消息后会在这里按时间显示（不显示聊天内容）。</div>';
+  return `<div class="qq-act-list">${list.slice(0, 100).map((a) => {
+    const t = new Date(a.at || Date.now());
+    const hhmmss = `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}:${String(t.getSeconds()).padStart(2, '0')}`;
+    const tag = a.type || 'conn';
+    return `<div class="qq-act-row">
+      <span class="qq-act-time">${hhmmss}</span>
+      <span class="qq-tag qq-tag-${esc(tag)}">${esc(ACT_TAG[tag] || tag)}</span>
+      <span class="qq-act-target">${esc(a.target || '-')}</span>
+      <span class="dim sm">${esc(a.summary || '')}</span>
+    </div>`;
+  }).join('')}</div>`;
+}
+
+function detailQQ(p) {
+  const d = draftOf(p);
+  const meta = p.installed ? `v${esc(p.installed.version)} · ${new Date(p.installed.installedAt).toLocaleDateString()} 安装` : `v${esc(p.version)} · 内置插件，还没安装`;
+  const bySec = (sec, adv = false) => p.fields.filter((f) => f.section === sec && !!f.advanced === adv);
+  const renderFields = (list) => list.map((f) => field(p, f)).join('');
+  const provider = d.provider || 'builtin';
+  const transport = d.transport || 'ws-forward';
+  const builtinBasic = renderFields(bySec('conn', false).filter((f) => f.key !== 'provider' && f.when?.provider === 'builtin'));
+  const builtinAdv = renderFields(bySec('conn', true).filter((f) => f.when?.provider === 'builtin'));
+  const extFields = renderFields(bySec('conn', false).filter((f) => f.when?.provider === 'external' && f.key !== 'transport'));
+  const accessBasic = renderFields(bySec('access', false));
+  const accessAdv = renderFields(bySec('access', true));
+  const behaviorFields = renderFields(bySec('behavior', false).filter((f) => f.key !== 'listenOnly'));
+  const listenOnlyField = p.fields.find((f) => f.key === 'listenOnly');
+  const groupsN = splitListUi(d.groups).length;
+  const friendsN = splitListUi(d.friends).length;
+  const detectTable = qqDetected
+    ? (qqDetected.length
+      ? `<div class="qq-detect-list">${qqDetected.map((item, idx) => `<div class="qq-detect-row">
+          <div><b class="qq-mono">${esc(item.url)}</b><span class="dim sm"> · ${esc(item.transport === 'ws-forward' ? '正向 WS' : 'HTTP')} · ${item.needsToken ? '需要令牌' : '无需令牌'}${item.self?.user_id ? ` · ${esc(item.self.nickname || '')}（${esc(item.self.user_id)}）` : ''}</span></div>
+          <button type="button" class="btn" data-qq-use="${idx}">用这个</button>
+        </div>`).join('')}</div>`
+      : '<div class="dim sm">本机常见端口（3000/3001/3002/3100/5700/8080/6099）没探测到运行中的 OneBot 协议端。</div>')
+    : '';
+
+  return `<div class="plug-detail qq-detail" style="--pc:${p.color}">
+    <button class="link plug-back" data-back>‹ 平台插件</button>
+    <header class="plug-head"><span class="plat-mark" style="background:${p.color}">${esc(p.mark)}</span>
+      <div class="plug-title">
+        <div class="qq-title-row"><b>${esc(p.name)}</b><span id="qq-silent-badge" class="qq-silent-badge" ${d.listenOnly ? '' : 'hidden'}>静默中</span></div>
+        <span class="dim sm">${meta}</span><span class="dim sm">${esc(p.desc)}</span>
+      </div>
+      <div class="plug-head-act">${headAction(p)}</div>
+    </header>
+
+    <section id="qq-overview">${qqOverviewHtml(p)}</section>
+
+    <div class="plug-cols qq-cols">
+      <div class="plug-main">
+        <section class="p plug-sec">
+          <h4>协议端</h4>
+          <div class="qq-providers">
+            <div class="qq-mode-card${provider === 'builtin' ? ' on' : ''}">
+              <label class="qq-mode-head"><input type="radio" name="qq-provider" value="builtin" ${provider === 'builtin' ? 'checked' : ''}><div><b>内置 LuckyLilliaBot</b><div class="dim sm">大肥鱼自己下载并管理，扫码登录 QQ 小号</div></div></label>
+              <div class="qq-mode-body" ${provider === 'builtin' ? '' : 'hidden'}>
+                <div id="qq-builtin-live">${qqBuiltinLiveHtml(p)}</div>
+                <div class="plug-form">${builtinBasic}
+                  ${builtinAdv ? `<details data-k="qq-builtin-adv"><summary>高级（无头模式、端口）</summary>${builtinAdv}</details>` : ''}
+                </div>
+              </div>
+            </div>
+            <div class="qq-mode-card${provider === 'external' ? ' on' : ''}">
+              <label class="qq-mode-head"><input type="radio" name="qq-provider" value="external" ${provider === 'external' ? 'checked' : ''}><div><b>连接其他协议端</b><div class="dim sm">SnowLuma、NeroNet、NapCat、Lagrange 等</div></div></label>
+              <div class="qq-mode-body" ${provider === 'external' ? '' : 'hidden'}>
+                <div class="qq-transports">
+                  ${(p.transports || []).map((t) => `<label class="qq-tr-card${transport === t.key ? ' on' : ''}">
+                    <input type="radio" name="qq-transport" value="${esc(t.key)}" ${transport === t.key ? 'checked' : ''}>
+                    <b>${esc(t.name)}</b>
+                    <span class="dim sm">${esc(t.impl)}</span>
+                  </label>`).join('')}
+                </div>
+                <div class="plug-form">${extFields}</div>
+                <div class="btns qq-ext-btns">
+                  <button type="button" class="btn" data-qq-import>从文件夹导入</button>
+                  <button type="button" class="btn" data-qq-detect ${qqDetecting ? 'disabled' : ''}>${qqDetecting ? '探测中…' : '探测本机协议端'}</button>
+                </div>
+                ${detectTable}
+              </div>
+            </div>
+          </div>
+          <div class="secret-row qq-secret">
+            <span>${esc(p.secret.label)}：<b>${p.secretSet ? '已设置' : '还没设置'}</b><div class="dim sm">${esc(p.secret.hint)}</div></span>
+            <div class="qq-secret-ctl">
+              <div class="qq-secret-paste">
+                <input type="password" id="qq-secret-input" placeholder="粘贴协议端访问令牌" autocomplete="off">
+                <button type="button" class="btn" data-qq-secret-save>保存令牌</button>
+              </div>
+              <span class="btns">
+                ${p.secretSet ? '<button type="button" class="btn" data-secret="copy">复制</button><button type="button" class="btn" data-secret="generate">重新生成</button>' : '<button type="button" class="btn" data-secret="generate">生成</button>'}
+              </span>
+            </div>
+          </div>
+        </section>
+
+        <section class="p plug-sec plug-form">
+          <h4>访问与安全</h4>
+          ${accessBasic}
+          ${accessAdv ? `<details data-k="qq-access-adv"><summary>高级（黑名单）</summary>${accessAdv}</details>` : ''}
+          <div class="dim sm qq-acl-foot">管理员 ${esc(d.ownerQQ || '未设置')} · ${groupsN} 个白名单群 · ${friendsN} 位白名单好友</div>
+        </section>
+
+        <section class="p plug-sec plug-form">
+          <h4>行为</h4>
+          ${behaviorFields}
+          ${listenOnlyField ? `<div class="qq-silent-box">${field(p, listenOnlyField)}<div class="dim sm">本机还有别的机器人（比如 qq-bridge）连着同一个协议端时，先打开这个，避免两边一起回。</div></div>` : ''}
+          <div class="plug-save"><button class="primary" data-save>保存设置</button>${p.installed && p.enabled ? '<span class="dim sm">保存后会按新设置重新连接</span>' : ''}</div>
+        </section>
+      </div>
+
+      <div class="plug-side">
+        <section class="p plug-sec plug-form">
+          <h4>测试发送</h4>
+          <div class="dim sm">只允许发给上面白名单里的群或私聊 QQ。</div>
+          <div class="qq-test-grid">
+            <label class="field"><span>类型</span><select id="qq-test-kind"><option value="private" ${qqTestDraft.kind === 'private' ? 'selected' : ''}>私聊</option><option value="group" ${qqTestDraft.kind === 'group' ? 'selected' : ''}>群聊</option></select></label>
+            <label class="field"><span>目标号</span><input id="qq-test-target" value="${esc(qqTestDraft.target)}" placeholder="QQ 号或群号" inputmode="numeric"></label>
+          </div>
+          <label class="field"><span>内容</span><input id="qq-test-text" value="${esc(qqTestDraft.text)}"></label>
+          <div class="plug-save"><button type="button" class="btn" data-qq-test-send>发送测试</button></div>
+        </section>
+
+        <section class="p plug-sec">
+          <h4>活动日志（最近 100 条）</h4>
+          <div id="qq-activity">${qqActivityHtml(p)}</div>
+        </section>
+
+        <section class="p plug-sec">${guideHtml(p).replace('<section class="dr-sec">', '').replace('</section>', '')}</section>
+        <section class="p plug-sec dr-risk"><h4>风险</h4><p>${esc(p.risk)}</p></section>
+        ${p.installed ? `<section class="p plug-sec"><h4>卸载</h4><p class="dim sm">停止插件与内置协议端，删掉它的设置、令牌和登录信息。她记住的东西不会删。</p><button class="ghost danger" data-uninstall>卸载${esc(p.name)}</button></section>` : ''}
+      </div>
+    </div>
+  </div>`;
+}
+
 function detail(p) {
+  if (p.id === 'qq') return detailQQ(p);
   const basic = p.fields.filter((f) => !f.advanced).map((f) => field(p, f)).join('');
   const adv = p.fields.filter((f) => f.advanced).map((f) => field(p, f)).join('');
   const meta = p.installed ? `v${esc(p.installed.version)} · ${new Date(p.installed.installedAt).toLocaleDateString()} 安装` : p.availability === 'ready' ? `v${esc(p.version)} · 内置插件，还没安装` : '以后开放';
@@ -226,6 +455,8 @@ function checkField(p, key) {
     if (!Number.isInteger(n) || n < f.min || n > f.max) msg = `要在 ${f.min} 到 ${f.max} 之间`;
   } else if (f.type === 'ws-url' && v) {
     if (!/^wss?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/.*)?$/.test(v)) msg = '只能是本机的地址，比如 ws://127.0.0.1:3001';
+  } else if (f.type === 'http-url' && v) {
+    if (!/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/.*)?$/.test(v)) msg = '只能是本机的地址，比如 http://127.0.0.1:3000';
   }
   (errors[p.id] ||= {})[key] = msg;
   return msg;
@@ -314,6 +545,101 @@ function bind(el, p) {
     }),
   );
   el.querySelector('[data-save]')?.addEventListener('click', save);
+  el.querySelectorAll('[data-copy-text]').forEach((b) =>
+    b.addEventListener('click', () => {
+      navigator.clipboard?.writeText(b.dataset.copyText).then(() => ctx.toast('已复制到剪贴板')).catch(() => {});
+    }),
+  );
+  if (p.id === 'qq') bindQQ(el, p);
+}
+
+function bindQQ(el, p) {
+  const ctx = currentCtx;
+  el.querySelectorAll('input[name="qq-provider"]').forEach((r) =>
+    r.addEventListener('change', () => {
+      draftOf(p).provider = r.value;
+      paint();
+    }),
+  );
+  el.querySelectorAll('input[name="qq-transport"]').forEach((r) =>
+    r.addEventListener('change', () => {
+      draftOf(p).transport = r.value;
+      paint();
+    }),
+  );
+  el.querySelectorAll('#qq-builtin-live [data-qq-act]').forEach((b) =>
+    b.addEventListener('click', async () => {
+      const act = b.dataset.qqAct;
+      b.disabled = true;
+      let r = await ctx.fish.pluginAction('qq', act);
+      if (!r.ok && act === 'builtin-start' && /已经开着一个 QQ/.test(r.error || '')) {
+        if (confirm(r.error)) r = await ctx.fish.pluginAction('qq', act, { confirmQQ: true });
+      }
+      if (r.list) platforms = r.list;
+      if (act === 'builtin-install') delete progress['qq-llbot'];
+      if (!r.ok) ctx.toast(r.error);
+      patchLive();
+    }),
+  );
+  el.querySelectorAll('#qq-builtin-live [data-ext]').forEach((b) =>
+    b.addEventListener('click', () => ctx.fish.openExternal(b.dataset.ext)),
+  );
+  el.querySelector('[data-qq-import]')?.addEventListener('click', async () => {
+    const pick = await ctx.fish.pluginPickFolder();
+    if (!pick?.ok || !pick.path) return;
+    const r = await ctx.fish.pluginAction('qq', 'import', pick.path);
+    if (r.list) platforms = r.list;
+    if (!r.ok) return ctx.toast(r.error);
+    delete drafts.qq;
+    const im = r.info?.imported;
+    ctx.toast(`已从 ${im?.kind || '协议端'} 导入（${im?.transport || ''} ${im?.url || ''}）`);
+    paint();
+  });
+  el.querySelector('[data-qq-detect]')?.addEventListener('click', async () => {
+    qqDetecting = true;
+    paint();
+    const r = await ctx.fish.pluginAction('qq', 'detect');
+    qqDetecting = false;
+    if (r.list) platforms = r.list;
+    if (!r.ok) ctx.toast(r.error);
+    else qqDetected = r.info?.found || [];
+    paint();
+  });
+  el.querySelectorAll('[data-qq-use]').forEach((b) =>
+    b.addEventListener('click', () => {
+      const item = qqDetected?.[Number(b.dataset.qqUse)];
+      if (!item) return;
+      const d = draftOf(p);
+      d.provider = 'external';
+      d.transport = item.transport;
+      if (item.transport === 'ws-forward') d.wsUrl = item.url;
+      else if (item.transport === 'http') d.httpUrl = item.url;
+      ctx.toast(`已填入 ${item.url}，记得点“保存设置”`);
+      paint();
+    }),
+  );
+  el.querySelector('[data-qq-secret-save]')?.addEventListener('click', async () => {
+    const inp = el.querySelector('#qq-secret-input');
+    const val = inp?.value.trim();
+    if (!val) return ctx.toast('先粘贴访问令牌');
+    const r = await ctx.fish.channelsSecret('qq', 'set', val);
+    platforms = r.list || platforms;
+    if (inp) inp.value = '';
+    ctx.toast(r.ok ? '已保存访问令牌' : '保存失败');
+    paint();
+  });
+  const kindSel = el.querySelector('#qq-test-kind');
+  const targetInp = el.querySelector('#qq-test-target');
+  const textInp = el.querySelector('#qq-test-text');
+  kindSel?.addEventListener('change', () => (qqTestDraft.kind = kindSel.value));
+  targetInp?.addEventListener('input', () => (qqTestDraft.target = targetInp.value));
+  textInp?.addEventListener('input', () => (qqTestDraft.text = textInp.value));
+  el.querySelector('[data-qq-test-send]')?.addEventListener('click', async () => {
+    const r = await ctx.fish.pluginAction('qq', 'test-send', { ...qqTestDraft });
+    if (r.list) platforms = r.list;
+    ctx.toast(r.ok ? '测试消息已发出' : r.error);
+    patchLive();
+  });
 }
 
 function bindLive(el, p) {
@@ -334,6 +660,36 @@ function patchLive() {
   const el = currentEl;
   const p = detailId && byId(detailId);
   if (!el || !p) return;
+  if (p.id === 'qq') {
+    const ov = el.querySelector('#qq-overview');
+    if (ov) ov.innerHTML = qqOverviewHtml(p);
+    const bl = el.querySelector('#qq-builtin-live');
+    if (bl) {
+      bl.innerHTML = qqBuiltinLiveHtml(p);
+      el.querySelectorAll('#qq-builtin-live [data-qq-act]').forEach((b) =>
+        b.addEventListener('click', async () => {
+          const act = b.dataset.qqAct;
+          b.disabled = true;
+          let r = await currentCtx.fish.pluginAction('qq', act);
+          if (!r.ok && act === 'builtin-start' && /已经开着一个 QQ/.test(r.error || '')) {
+            if (confirm(r.error)) r = await currentCtx.fish.pluginAction('qq', act, { confirmQQ: true });
+          }
+          if (r.list) platforms = r.list;
+          if (act === 'builtin-install') delete progress['qq-llbot'];
+          if (!r.ok) currentCtx.toast(r.error);
+          patchLive();
+        }),
+      );
+      el.querySelectorAll('#qq-builtin-live [data-ext]').forEach((b) =>
+        b.addEventListener('click', () => currentCtx.fish.openExternal(b.dataset.ext)),
+      );
+    }
+    const actBox = el.querySelector('#qq-activity');
+    if (actBox) actBox.innerHTML = qqActivityHtml(p);
+    const badge = el.querySelector('#qq-silent-badge');
+    if (badge) badge.hidden = !draftOf(p).listenOnly;
+    return;
+  }
   const box = el.querySelector('#plug-live');
   if (box) {
     const openLog = box.querySelector('details[open]');
@@ -377,11 +733,17 @@ async function install(id) {
 
 function onProgress(pr) {
   if (!pr?.id || !platforms) return;
-  progress[pr.id] = pr;
+  const key = pr.key === 'llbot' ? 'qq-llbot' : pr.id;
+  progress[key] = pr;
   // 只改进度条，不整页重画
-  const bars = currentEl?.querySelectorAll(`[data-prog="${pr.id}"]`);
-  if (bars?.length) bars.forEach((b) => (b.outerHTML = progressBar(pr.id)));
-  else paint();
+  const bars = currentEl?.querySelectorAll(`[data-prog="${key}"]`);
+  if (bars?.length) {
+    bars.forEach((b) => (b.outerHTML = key === 'qq-llbot'
+      ? `<div class="plug-prog" data-prog="qq-llbot"><span class="plug-prog-t">${esc(pr.label || '下载中…')}</span><span class="plug-prog-bar"><i style="width:${pr.pct}%"></i></span></div>`
+      : progressBar(key)));
+  } else if (key === 'qq-llbot' && detailId === 'qq') {
+    patchLive();
+  } else paint();
 }
 
 function onStatus(id, info) {
@@ -400,6 +762,15 @@ function onStatus(id, info) {
 
 function open(id) {
   detailId = id;
+  if (qqAgoTimer) { clearInterval(qqAgoTimer); qqAgoTimer = null; }
+  if (id === 'qq') {
+    qqAgoTimer = setInterval(() => {
+      const ago = currentEl?.querySelector('[data-qq-ago]');
+      if (!ago) return;
+      const ts = Number(ago.dataset.qqAgo || 0);
+      if (ts) ago.textContent = qqAgoText(ts);
+    }, 1000);
+  }
   paint();
   currentEl.scrollTop = 0;
   currentEl.querySelector('.plug-back')?.focus();
@@ -407,6 +778,7 @@ function open(id) {
 
 function close() {
   detailId = null;
+  if (qqAgoTimer) { clearInterval(qqAgoTimer); qqAgoTimer = null; }
   paint();
 }
 

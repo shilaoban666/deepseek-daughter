@@ -400,13 +400,20 @@ function createPluginManager({ store, secrets, daughter, dataDir, electron = nul
     return Promise.all(out);
   }
 
-  /** 令牌：生成、读出来复制（界面拿不到明文，复制由主进程写剪贴板） */
-  async function secret(id, act) {
+  /** 令牌：生成、手动设置、读出来复制（界面拿不到明文，复制由主进程写剪贴板） */
+  async function secret(id, act, val) {
     const def = registry.byId(id);
     if (!def?.secret) return { ok: false };
     const name = secretName(id, def.secret.key);
     if (act === 'generate') {
       await secrets.save(name, crypto.randomBytes(24).toString('base64url').slice(0, 32));
+      if (installedOf()[id]?.enabled) await startOne(id).catch(() => {});
+      return { ok: true };
+    }
+    if (act === 'set') {
+      const next = String(val || '').trim();
+      if (!next) return { ok: false };
+      await secrets.save(name, next);
       if (installedOf()[id]?.enabled) await startOne(id).catch(() => {});
       return { ok: true };
     }

@@ -430,6 +430,47 @@
 .switch b { font-size: 12px; font-weight: 500; color: var(--dim); }
 @media (max-width: 900px) { .plug-cols { grid-template-columns: minmax(0, 1fr); } }
 
+/* QQ 控制台详情页 */
+.qq-title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.qq-silent-badge { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: rgba(255, 190, 92, .16); color: var(--amber); border: 1px solid rgba(255, 190, 92, .4); }
+.qq-cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.qq-card { padding: 12px 14px; display: grid; gap: 4px; align-content: start; }
+.qq-card-k { font-size: 11px; color: var(--dim); letter-spacing: .5px; }
+.qq-card-v { font-size: 14px; font-weight: 500; word-break: break-all; }
+.qq-mono { font-family: var(--mono); word-break: break-all; }
+.qq-counts { display: flex; gap: 10px; flex-wrap: wrap; font-size: 12px; color: var(--dim); }
+.qq-counts b { color: var(--text); font: 500 13px var(--mono); }
+.qq-providers { display: grid; gap: 10px; }
+.qq-mode-card { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; background: rgba(11, 20, 38, .35); }
+.qq-mode-card.on { border-color: color-mix(in srgb, var(--pc) 60%, var(--line)); background: rgba(29, 155, 240, .06); }
+.qq-mode-head { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; }
+.qq-mode-head input { margin-top: 3px; }
+.qq-mode-body { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line); display: grid; gap: 8px; }
+.qq-transports { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.qq-tr-card { border: 1px solid var(--line); border-radius: 7px; padding: 8px 10px; cursor: pointer; display: grid; gap: 2px; font-size: 12px; }
+.qq-tr-card input { display: none; }
+.qq-tr-card.on { border-color: var(--cyan); background: rgba(79, 214, 255, .08); }
+.qq-ext-btns { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
+.qq-detect-list { display: grid; gap: 6px; margin-top: 6px; }
+.qq-detect-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; }
+.qq-secret { margin-top: 12px; padding-top: 12px; border-top: 1px dashed var(--line); display: grid; gap: 8px; }
+.qq-secret-ctl { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; justify-content: space-between; }
+.qq-secret-paste { display: flex; gap: 6px; flex: 1; min-width: 220px; }
+.qq-secret-paste input { flex: 1; min-width: 0; }
+.qq-acl-foot { margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--line); }
+.qq-silent-box { margin-top: 10px; padding: 10px 12px; border: 1px solid rgba(255, 190, 92, .3); border-radius: 8px; background: rgba(255, 190, 92, .06); display: grid; gap: 4px; }
+.qq-test-grid { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 8px; }
+.qq-act-list { display: grid; gap: 6px; max-height: 300px; overflow: auto; }
+.qq-act-row { display: grid; grid-template-columns: 62px 48px auto 1fr; gap: 6px; align-items: center; font-size: 12px; padding: 4px 0; border-bottom: 1px solid rgba(127, 178, 255, .08); }
+.qq-act-time, .qq-act-target { font-family: var(--mono); color: var(--dim); }
+.qq-tag { text-align: center; font-size: 11px; padding: 1px 5px; border-radius: 4px; background: rgba(127, 178, 255, .14); color: var(--cyan); }
+.qq-tag-out { background: rgba(61, 220, 151, .16); color: var(--green); }
+.qq-tag-ignored { background: rgba(136, 153, 166, .16); color: var(--dim); }
+.qq-tag-blocked, .qq-tag-error { background: rgba(239, 111, 142, .16); color: var(--pink); }
+.plug-hint { margin-top: 2px; }
+@media (max-width: 900px) { .qq-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } .qq-transports { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 560px) { .qq-cards { grid-template-columns: minmax(0, 1fr); } }
+
 /* 设置页 */
 .set-start { display: grid; gap: 10px; border-color: rgba(79, 214, 255, .3); background: linear-gradient(90deg, rgba(79, 214, 255, .07), transparent 70%), var(--panel); }
 .set-start.all { border-color: rgba(61, 220, 151, .35); background: linear-gradient(90deg, rgba(61, 220, 151, .07), transparent 70%), var(--panel); }

@@ -36,6 +36,21 @@ const PREVIEW_SCENES = [
     js: `(async () => { ${set} set('ownerQQ', '12345678'); set('groups', '10001，20002'); document.querySelector('[data-save]').click();
       await new Promise((r) => setTimeout(r, 500)); const sw = document.querySelector('[data-enable]'); sw.checked = true; sw.dispatchEvent(new Event('change')); })()`,
   },
+  {
+    name: '05b-QQ详情-其他协议端',
+    wait: 500,
+    js: `(() => { const r = document.querySelector('input[name="qq-provider"][value="external"]'); r.checked = true; r.dispatchEvent(new Event('change')); })()`,
+  },
+  {
+    name: '05c-QQ详情-HTTP方式',
+    wait: 500,
+    js: `(() => { const r = document.querySelector('input[name="qq-transport"][value="http"]'); r.checked = true; r.dispatchEvent(new Event('change')); })()`,
+  },
+  {
+    name: '05d-QQ详情-只听不回',
+    wait: 500,
+    js: `(() => { const c = document.querySelector('[data-field="listenOnly"]'); c.checked = true; c.dispatchEvent(new Event('change')); document.querySelector('[data-save]').click(); })()`,
+  },
   { name: '06-微信详情-没装', js: `window.__channelOpen('wechat')` },
   { name: '07-微信安装中', wait: 600, js: `document.querySelector('[data-install="wechat"]').click()` },
   { name: '08-微信详情-打开以后', wait: 3000, js: `(async () => { await new Promise((r) => setTimeout(r, 1500)); const sw = document.querySelector('[data-enable]'); sw.checked = true; sw.dispatchEvent(new Event('change')); })()` },

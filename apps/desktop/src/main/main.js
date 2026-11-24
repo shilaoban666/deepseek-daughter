@@ -310,9 +310,9 @@ if (!app.requestSingleInstanceLock()) {
       return r.canceled || !r.filePaths.length ? { ok: false } : { ok: true, path: r.filePaths[0] };
     });
     // 令牌：生成、复制。界面永远拿不到明文，复制由主进程直接写进剪贴板
-    ipcMain.handle('channels-secret', async (_e, id, action) => {
-      if (action === 'generate') {
-        const r = await plugins.secret(String(id), 'generate');
+    ipcMain.handle('channels-secret', async (_e, id, action, value) => {
+      if (action === 'generate' || action === 'set') {
+        const r = await plugins.secret(String(id), action, value);
         return { ok: r.ok, list: channelList() };
       }
       if (action === 'copy') {

@@ -15,7 +15,7 @@ contextBridge.exposeInMainWorld('fish', {
   // 平台插件：清单、保存设置、令牌（生成 / 复制到剪贴板，拿不到明文）
   channelsList: () => ipcRenderer.invoke('channels-list'),
   channelsSave: (id, values) => ipcRenderer.invoke('channels-save', id, values),
-  channelsSecret: (id, action) => ipcRenderer.invoke('channels-secret', id, action),
+  channelsSecret: (id, action, value) => ipcRenderer.invoke('channels-secret', id, action, value),
   // 平台插件：安装（进度通过 onPluginProgress 推过来）、卸载、开关、插件自己的动作（扫码、登录、刷）
   pluginInstall: (id) => ipcRenderer.invoke('plugin-install', id),
   pluginUninstall: (id) => ipcRenderer.invoke('plugin-uninstall', id),
