@@ -202,7 +202,9 @@ if (!app.requestSingleInstanceLock()) {
     store = new JsonStore(dataDir);
     secrets = createSecrets({ store, cipher: electronCipher(safeStorage) });
     settings = await loadSettings();
-    daughter = new Daughter({ store, getSettings: () => settings, dataDir });
+    const { createPersonas } = require('./personas');
+    const personas = createPersonas(store);
+    daughter = new Daughter({ store, getSettings: () => settings, dataDir, personas });
 
     daughter.on('vitals', (v, events) => send('vitals', v, events));
     daughter.on('reply-start', (id) => send('reply-start', id));
@@ -277,6 +279,36 @@ if (!app.requestSingleInstanceLock()) {
     ipcMain.handle('remove-anniversary', (_e, id) => daughter.removeAnniversary(String(id)));
     ipcMain.handle('remove-slang', (_e, term) => daughter.removeSlang(String(term)));
     ipcMain.handle('mark-false-positive', () => daughter.markFalsePositive());
+    // 全局人格
+    ipcMain.handle('personas-list', () => ({ ok: true, ...personas.list(), presets: personas.presets() }));
+    ipcMain.handle('personas-save', (_e, payload) => {
+      try { return { ...personas.save(payload), presets: personas.presets() }; }
+      catch (err) { return { ok: false, error: err.message }; }
+    });
+    ipcMain.handle('personas-remove', (_e, id) => ({ ...personas.remove(String(id || '')), presets: personas.presets() }));
+    ipcMain.handle('personas-active', (_e, id) => {
+      try { return { ...personas.setActive(id ? String(id) : null), presets: personas.presets() }; }
+      catch (err) { return { ok: false, error: err.message }; }
+    });
+    ipcMain.handle('personas-limit', (_e, limit) => ({ ...personas.setLimit(limit), presets: personas.presets() }));
+    ipcMain.handle('personas-import-file', async () => {
+      const r = await dialog.showOpenDialog({
+        title: '从 Markdown / 文本导入人格',
+        filters: [{ name: 'Markdown / 文本', extensions: ['md', 'txt'] }],
+        properties: ['openFile'],
+      });
+      if (r.canceled || !r.filePaths.length) return { ok: false };
+      const file = r.filePaths[0];
+      const stat = fs.statSync(file);
+      if (stat.size > 200 * 1024) return { ok: false, error: '文件超过 200 KB，请精简后再导入' };
+      const text = fs.readFileSync(file, 'utf8');
+      const name = path.basename(file, path.extname(file)).replace(/[^\u4e00-\u9fa5A-Za-z0-9_-]/g, '-').slice(0, 40) || '导入人格';
+      return { ok: true, name, text };
+    });
+    ipcMain.handle('personas-import-preset', (_e, key) => {
+      try { return { ...personas.importPreset(String(key || '')), presets: personas.presets() }; }
+      catch (err) { return { ok: false, error: err.message }; }
+    });
     ipcMain.handle('open-external', (_e, url) => {
       // 只放行固定的几个地址（LLBot 管理界面默认端口 3180；自定义端口走 builtin-webui 动作）
       if (/^https:\/\/platform\.deepseek\.com\//.test(url) || url === channels.NAPCAT_URL || url === channels.LLONEBOT_URL || /^http:\/\/127\.0\.0\.1:3180\/?$/.test(url)) shell.openExternal(url);

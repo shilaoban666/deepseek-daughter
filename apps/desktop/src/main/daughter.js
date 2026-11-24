@@ -44,11 +44,12 @@ class Daughter extends EventEmitter {
    * @param {() => number} [deps.now]
    * @param {string} [deps.dataDir] 备份用的数据目录
    */
-  constructor({ store, getSettings, now = Date.now, dataDir }) {
+  constructor({ store, getSettings, now = Date.now, dataDir, personas = null }) {
     super();
     this.store = store;
     this.getSettings = getSettings;
     this.now = now;
+    this.personas = personas;
 
     this.state = { ...life.initialState(now()), ...(store.load('state', {}) || {}) };
     this.body = this.hydrateBody(store.load('body', null), now());
@@ -400,6 +401,7 @@ class Daughter extends EventEmitter {
       now: this.now(),
       feeling: this.feeling(),
       thinking: this.mind().thinking,
+      personaText: this.personas?.activeText() || '',
       pad: this.mind().pad,
       urges: drives.urgeText(this.urges),
       immuneState: this.immune,

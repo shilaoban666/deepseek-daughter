@@ -65,4 +65,12 @@ contextBridge.exposeInMainWorld('fish', {
   removeAnniversary: (id) => ipcRenderer.invoke('remove-anniversary', id),
   removeSlang: (term) => ipcRenderer.invoke('remove-slang', term),
   markFalsePositive: () => ipcRenderer.invoke('mark-false-positive'),
+  // 全局人格：列表、保存、删除、启用/停用、注入上限、导入文件/预设
+  personasList: () => ipcRenderer.invoke('personas-list'),
+  personasSave: (payload) => ipcRenderer.invoke('personas-save', payload),
+  personasRemove: (id) => ipcRenderer.invoke('personas-remove', id),
+  personasActive: (id) => ipcRenderer.invoke('personas-active', id),
+  personasLimit: (limit) => ipcRenderer.invoke('personas-limit', limit),
+  personasImportFile: () => ipcRenderer.invoke('personas-import-file'),
+  personasImportPreset: (key) => ipcRenderer.invoke('personas-import-preset', key),
 });

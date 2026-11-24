@@ -471,6 +471,23 @@
 @media (max-width: 900px) { .qq-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } .qq-transports { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 560px) { .qq-cards { grid-template-columns: minmax(0, 1fr); } }
 
+/* 全局人格页 */
+.persona-note { padding: 12px 14px; font-size: 13px; margin-bottom: 12px; }
+.persona-layout { display: grid; grid-template-columns: minmax(260px, 0.9fr) minmax(0, 1.3fr); gap: 12px; align-items: start; }
+.persona-side { display: grid; gap: 12px; }
+.persona-bar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+.persona-bar h4 { margin: 0; }
+.persona-list { display: grid; gap: 8px; }
+.persona-card { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; cursor: pointer; display: grid; gap: 3px; background: rgba(11, 20, 38, .35); }
+.persona-card.sel { border-color: var(--cyan); background: rgba(79, 214, 255, .08); }
+.persona-card.on { border-color: rgba(61, 220, 151, .5); }
+.persona-card-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.persona-imports { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.persona-editor { display: grid; gap: 10px; }
+.persona-editor textarea { width: 100%; font: 12.5px/1.55 var(--mono); padding: 10px; border-radius: 6px; border: 1px solid var(--line); background: rgba(7, 13, 25, .65); color: var(--text); resize: vertical; min-height: 240px; }
+.persona-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+@media (max-width: 900px) { .persona-layout { grid-template-columns: minmax(0, 1fr); } }
+
 /* 设置页 */
 .set-start { display: grid; gap: 10px; border-color: rgba(79, 214, 255, .3); background: linear-gradient(90deg, rgba(79, 214, 255, .07), transparent 70%), var(--panel); }
 .set-start.all { border-color: rgba(61, 220, 151, .35); background: linear-gradient(90deg, rgba(61, 220, 151, .07), transparent 70%), var(--panel); }

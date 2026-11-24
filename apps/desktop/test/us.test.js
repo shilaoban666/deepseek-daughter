@@ -12,10 +12,10 @@ const { buildMessages } = require('../src/main/persona');
 const at = (y, mo, d, h = 12) => new Date(y, mo - 1, d, h).getTime();
 const DAY = 86400000;
 
-test('菜单：8 个板块、25 个路由，顺序和文字与需求一致', async () => {
+test('菜单：8 个板块、26 个路由，顺序和文字与需求一致', async () => {
   const { NAV, routes } = await import('../src/renderer/nav-data.mjs');
   assert.deepEqual(NAV.map((n) => n.label), ['概览', '意识和记忆', '我们', '神经活动', '代谢活动', '免疫活动', '发现探索', '设置']);
-  assert.equal(routes().length, 25);
+  assert.equal(routes().length, 26);
   assert.deepEqual(NAV[1].tabs.map((t) => t.label), ['意识海', '思想', '人格', '记忆', '情绪']);
   assert.deepEqual(NAV[2].tabs.map((t) => t.label), ['回忆', '黑话', '关系', '纪念日']);
   assert.deepEqual(NAV[3].tabs.map((t) => t.label), ['大脑3D', '神经系统', '神经递质']);

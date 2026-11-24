@@ -100,13 +100,18 @@ function buildMessages(ctx) {
     budget,
     speech,
     slang,
+    personaText,
   } = ctx;
   const NAME = nameOf(settings);
   const who = settings.userName ? `养你的人叫${settings.userName}` : '养你的人还没告诉你 TA 叫什么';
   const call = settings.userTitle ? `，你平时叫 TA“${settings.userTitle}”` : '';
   const lastUserAt = 'lastUserAt' in ctx ? ctx.lastUserAt : state?.lastUserAt;
 
-  const sections = [persona(NAME), STYLE, `\n【关于 TA】${who}${call}。`];
+  const sections = [persona(NAME), STYLE];
+  if (personaText && String(personaText).trim()) {
+    sections.push(`【你的人设（主人写的，优先于上面的默认描述）】\n${String(personaText).trim()}`);
+  }
+  sections.push(`\n【关于 TA】${who}${call}。`);
 
   if (state) sections.push(`【现在】${timeText(now)}。你${describe(state)}。`);
   const mood = pad ? `心情${pad.label}（愉悦 ${pad.P.toFixed(2)}，唤醒 ${pad.A.toFixed(2)}，掌控 ${pad.D.toFixed(2)}）` : '';
