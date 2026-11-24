@@ -206,3 +206,83 @@ test('生命网关：记下最近请求的种类和耗时，不记内容', async
     await gw.stop();
   }
 });
+
+// ---------- DSH 0.2：Anthropic Messages 格式（/v1/messages） ----------
+
+const { parseMessagesRequest } = require('../src/main/gateway-parse');
+
+/** DSH 0.2.2 真实发出的请求的样子（大肥鱼在 2026-11-24 用假模型服务录下来的） */
+const MESSAGES_BODY = {
+  model: 'deepseek-chat',
+  stream: true,
+  system: 'dafeiyu-gateway',
+  max_tokens: 256000,
+  thinking: { type: 'enabled' },
+  messages: [{ role: 'user', content: [{ type: 'text', text: '你好' }, { type: 'text', text: '<system-reminder>\nCurrent working directory: "C:\\x".\n</system-reminder>' }] }],
+};
+
+const postMessages = (url, token, body, headers = {}) =>
+  fetch(`${url}/v1/messages`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-api-key': token, 'anthropic-version': '2023-06-01', ...headers }, body: JSON.stringify(body) });
+
+/** 把 Anthropic 的 SSE 拆成事件列表 */
+function sseEvents(raw) {
+  return raw
+    .split('\n\n')
+    .filter((b) => b.trim())
+    .map((b) => {
+      const type = /^event: (.+)$/m.exec(b)?.[1];
+      const data = JSON.parse(/^data: (.+)$/m.exec(b)[1]);
+      return { type, data };
+    });
+}
+
+test('网关（Messages）：取用户说的话，去掉 DSH 附加的 <system-reminder>', () => {
+  assert.deepEqual(parseMessagesRequest(MESSAGES_BODY), { kind: 'chat', text: '你好' });
+  assert.deepEqual(parseMessagesRequest({ messages: [{ role: 'user', content: '纯文字' }] }), { kind: 'chat', text: '纯文字' });
+  assert.equal(parseMessagesRequest({ messages: [{ role: 'user', content: [{ type: 'tool_result', tool_use_id: 'x', content: 'ok' }] }] }).kind, 'other');
+  assert.equal(parseMessagesRequest({ messages: [{ role: 'assistant', content: '嗯' }] }).kind, 'other');
+  assert.equal(parseMessagesRequest({ messages: [{ role: 'user', content: [{ type: 'text', text: '<system-reminder>x</system-reminder>' }] }] }).kind, 'other');
+  assert.equal(parseMessagesRequest(MESSAGES_BODY, { 'x-deepseek-harness-compact': '1' }).kind, 'other');
+});
+
+test('网关（Messages）：x-api-key 认令牌，不对就 401', async () => {
+  await withGateway(fakeDaughter(), async ({ url, token }) => {
+    assert.equal((await postMessages(url, 'wrong', MESSAGES_BODY)).status, 401);
+    assert.equal((await postMessages(url, token, MESSAGES_BODY)).status, 200);
+  });
+});
+
+test('网关（Messages）：流式回复是完整的 Anthropic 事件序列，没有 tool_use', async () => {
+  const d = fakeDaughter({ reply: '我在呀，今天吃了番茄炒蛋。' });
+  await withGateway(d, async ({ url, token }) => {
+    const res = await postMessages(url, token, MESSAGES_BODY);
+    assert.match(res.headers.get('content-type'), /text\/event-stream/);
+    const raw = await res.text();
+    assert.ok(!raw.includes('tool_use'));
+    const evs = sseEvents(raw);
+    assert.equal(evs[0].type, 'message_start');
+    assert.equal(evs[1].type, 'content_block_start');
+    assert.deepEqual(evs.slice(-3).map((e) => e.type), ['content_block_stop', 'message_delta', 'message_stop']);
+    assert.equal(evs.at(-2).data.delta.stop_reason, 'end_turn');
+    for (const e of evs) assert.equal(e.type, e.data.type, '事件名和 data.type 一致');
+    const text = evs.filter((e) => e.type === 'content_block_delta').map((e) => e.data.delta.text).join('');
+    assert.equal(text, '我在呀，今天吃了番茄炒蛋。');
+    assert.deepEqual(d.heard, [{ text: '你好', channel: 'kernel' }]);
+  });
+});
+
+test('网关（Messages）：不流式时回一个完整的 message；出错时是 Anthropic 的错误格式', async () => {
+  await withGateway(fakeDaughter({ reply: '整段' }), async ({ url, token }) => {
+    const json = await (await postMessages(url, token, { ...MESSAGES_BODY, stream: false })).json();
+    assert.equal(json.type, 'message');
+    assert.deepEqual(json.content, [{ type: 'text', text: '整段' }]);
+    assert.equal(json.stop_reason, 'end_turn');
+  });
+  await withGateway(fakeDaughter({ fail: '她睡着了' }), async ({ url, token }) => {
+    const r = await postMessages(url, token, { ...MESSAGES_BODY, stream: false, messages: [{ role: 'user', content: '在吗' }] });
+    assert.equal(r.status, 503);
+    const json = await r.json();
+    assert.equal(json.type, 'error');
+    assert.equal(json.error.message, '她睡着了');
+  });
+});

@@ -7,8 +7,19 @@ import { C, bars, donut } from './charts.js';
 
 const PLUGIN_ROLE = {
   '@deepseek-ai/dsh-sdk-jsonrpc-server': '对外的接口：大肥鱼通过它给内核发消息',
-  '@deepseek-ai/dsh-llm-deepseek': '模型适配器：地址指向本机的生命网关，不是 DeepSeek',
-  '@deepseek-ai/dsh-agent-spine-demo': '智能体主干：管会话和消息的收发，工具全部关掉',
+  '@deepseek-ai/dsh-llm-deepseek-api-key': '模型适配器：地址指向本机的生命网关，不是 DeepSeek',
+  '@deepseek-ai/dsh-llm': '模型路由：只有上面这一条线路',
+  '@deepseek-ai/dsh-agent': '智能体：一句话进来，一句话出去',
+  '@deepseek-ai/dsh-agent-loop': '智能体主干：管一轮对话的收发',
+  '@deepseek-ai/dsh-session': '会话：每句话一个新会话，历史在她自己那里',
+  '@deepseek-ai/dsh-session-persistence-jsonl': '会话记录：写在大肥鱼自己的数据目录',
+  '@deepseek-ai/dsh-session-projection': '会话视图：给智能体看的会话状态',
+  '@deepseek-ai/dsh-tools': '工具表：空的，她在内核里不能调用任何工具',
+  '@deepseek-ai/dsh-tool-executor-native': '工具执行器：没有工具可执行，内核要求必须有',
+  '@deepseek-ai/dsh-system-prompt': '系统提示词：网关会忽略它，她用自己的人设',
+  '@deepseek-ai/dsh-working-directory': '工作目录：固定在一个空目录',
+  '@deepseek-ai/dsh-fs-local': '文件接口：工作目录服务要用，不是给模型的工具',
+  '@deepseek-ai/cordis-plugin-timer': '计时器：内核的基础服务',
 };
 const EVENT_WORD = { stopped: '停止了', starting: '开始启动', running: '启动成功', crashed: '出错了' };
 

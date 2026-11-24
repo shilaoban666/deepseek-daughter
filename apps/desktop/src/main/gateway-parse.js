@@ -1,4 +1,5 @@
-// 生命网关：从 DSH 发来的 DeepSeek 格式请求里，取出要她回答的那句话。
+// 生命网关：从 DSH 发来的请求里，取出要她回答的那句话。
+// 两种格式都认：DeepSeek/OpenAI 的 /chat/completions，和 DSH 0.2 用的 Anthropic Messages（/v1/messages）。
 // DSH 的系统提示词和它自己维护的会话历史一律不要：她有自己的人设、身体和记忆。
 // 请求长什么样见 docs/notes/dsh-spike.md 和 test/fixtures/dsh-chat-request.json。
 
@@ -34,4 +35,30 @@ function parseRequest(body, headers = {}) {
   return { kind: 'chat', text };
 }
 
-module.exports = { parseRequest, textOf };
+/** DSH 0.2 会在用户消息后面附一段 <system-reminder>（当前目录等运行信息），不是有人在说话，去掉 */
+const REMINDER = /^\s*<system-reminder>[\s\S]*<\/system-reminder>\s*$/;
+
+/**
+ * Anthropic Messages 格式（DSH 0.2 的 DeepSeek 适配器）。
+ * @param {{messages?: Array, system?: unknown}} body
+ * @returns {{kind:'chat', text:string} | {kind:'other', reason:string}}
+ */
+function parseMessagesRequest(body, headers = {}) {
+  if (headers['x-deepseek-harness-compact']) return { kind: 'other', reason: 'compaction' };
+  if (!body || !Array.isArray(body.messages)) return { kind: 'other', reason: 'no-messages' };
+  if (body.output_format || body.tool_choice?.type === 'tool') return { kind: 'other', reason: 'structured' };
+  const last = body.messages[body.messages.length - 1];
+  if (!last || last.role !== 'user') return { kind: 'other', reason: last ? `last-is-${last.role}` : 'empty' };
+  const blocks = typeof last.content === 'string' ? [{ type: 'text', text: last.content }] : Array.isArray(last.content) ? last.content : [];
+  // 工具结果不是有人在跟她说话。网关从不返回 tool_use，正常不会出现。
+  if (blocks.some((b) => b && b.type === 'tool_result')) return { kind: 'other', reason: 'tool-result' };
+  const text = blocks
+    .filter((b) => b && b.type === 'text' && typeof b.text === 'string' && !REMINDER.test(b.text))
+    .map((b) => b.text)
+    .join('\n')
+    .trim();
+  if (!text) return { kind: 'other', reason: 'empty-text' };
+  return { kind: 'chat', text };
+}
+
+module.exports = { parseRequest, parseMessagesRequest, textOf };

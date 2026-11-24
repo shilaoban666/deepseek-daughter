@@ -1,6 +1,7 @@
 // 生命网关：一个只监听本机、接口长得和 DeepSeek 一样的 HTTP 服务。
 // DSH 的 DeepSeek 适配器把 baseURL 指到这里，以为自己在调用 DeepSeek，实际上是在和她说话：
-//   DSH → POST /chat/completions → 取最后一句用户消息 → daughter.replyFrom() → 她的回复按 DeepSeek 的流式格式送回去。
+//   DSH → POST /v1/messages（DSH 0.2，Anthropic Messages 格式）或 /chat/completions（OpenAI 格式）
+//       → 取最后一句用户消息 → daughter.replyFrom() → 她的回复按请求的那种流式格式送回去。
 //
 // 几条规矩：
 // - 只听 127.0.0.1，端口让系统分配；每次启动换一个随机令牌，令牌不对一律 401。这个令牌就是传给 DSH 的“API Key”。
@@ -10,7 +11,7 @@
 
 const http = require('http');
 const crypto = require('crypto');
-const { parseRequest } = require('./gateway-parse');
+const { parseRequest, parseMessagesRequest } = require('./gateway-parse');
 
 const OTHER_REPLY = '（这里只收她的聊天。）';
 const EMPTY_REPLY = '……';
@@ -38,11 +39,14 @@ function createGateway({ daughter, log = () => {}, timeoutMs = 120000, channel =
     if (recentLog.length > 60) recentLog.shift();
   };
 
+  /** 令牌可以放在 Authorization: Bearer（OpenAI 格式）或 x-api-key（Anthropic 格式） */
   function authorized(req) {
-    const h = String(req.headers.authorization || '');
-    const want = Buffer.from(`Bearer ${token}`);
-    const got = Buffer.from(h);
-    return got.length === want.length && crypto.timingSafeEqual(got, want);
+    const same = (h, want) => {
+      const a = Buffer.from(String(h || ''));
+      const b = Buffer.from(want);
+      return a.length === b.length && crypto.timingSafeEqual(a, b);
+    };
+    return same(req.headers.authorization, `Bearer ${token}`) || same(req.headers['x-api-key'], token);
   }
 
   function sendJSON(res, status, obj) {
@@ -53,27 +57,66 @@ function createGateway({ daughter, log = () => {}, timeoutMs = 120000, channel =
 
   const errorBody = (message, type = 'server_error') => ({ error: { message, type, code: null } });
 
-  /** DeepSeek 流式格式的一段 */
-  function chunk(id, model, delta, finish = null) {
-    return `data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created: Math.floor(now() / 1000), model, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
-  }
-
   /** 用量写 0：真实的 Token 已经记在她自己的账上，DSH 那边不重复计 */
   const USAGE = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 };
 
+  const sse = (res) => res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache' });
+
+  /** DeepSeek/OpenAI 格式：/chat/completions */
+  const openaiFormat = {
+    error: errorBody,
+    stream(res, id, model) {
+      const chunk = (delta, finish = null) => `data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created: Math.floor(now() / 1000), model, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
+      return {
+        open() {
+          sse(res);
+          res.write(chunk({ role: 'assistant', content: '' }));
+        },
+        text: (t) => res.write(chunk({ content: t })),
+        close() {
+          res.write(chunk({}, 'stop'));
+          res.write(`data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created: Math.floor(now() / 1000), model, choices: [], usage: USAGE })}\n\n`);
+          res.end('data: [DONE]\n\n');
+        },
+      };
+    },
+    whole: (id, model, text) => ({ id, object: 'chat.completion', created: Math.floor(now() / 1000), model, choices: [{ index: 0, message: { role: 'assistant', content: text }, finish_reason: 'stop' }], usage: USAGE }),
+  };
+
+  /** Anthropic Messages 格式：/v1/messages（DSH 0.2 的 DeepSeek 适配器用这个） */
+  const messagesFormat = {
+    error: (message, type = 'api_error') => ({ type: 'error', error: { type, message } }),
+    stream(res, id, model) {
+      const ev = (type, data) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
+      return {
+        open() {
+          sse(res);
+          ev('message_start', { message: { id, type: 'message', role: 'assistant', model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 0, output_tokens: 0 } } });
+          ev('content_block_start', { index: 0, content_block: { type: 'text', text: '' } });
+        },
+        text: (t) => ev('content_block_delta', { index: 0, delta: { type: 'text_delta', text: t } }),
+        close() {
+          ev('content_block_stop', { index: 0 });
+          ev('message_delta', { delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 0 } });
+          ev('message_stop', {});
+          res.end();
+        },
+      };
+    },
+    whole: (id, model, text) => ({ id, type: 'message', role: 'assistant', model, content: [{ type: 'text', text }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 0, output_tokens: 0 } }),
+  };
+
   /** 一次完整回复（stream=false，或者重试时直接把结果整段送回去） */
-  function respondWhole(res, body, text) {
+  function respondWhole(res, body, text, fmt) {
     const id = `dfy-${crypto.randomBytes(6).toString('hex')}`;
     const model = body.model || 'deepseek-chat';
     if (body.stream) {
-      res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache' });
-      res.write(chunk(id, model, { role: 'assistant', content: '' }));
-      res.write(chunk(id, model, { content: text }));
-      res.write(chunk(id, model, {}, 'stop'));
-      res.write(`data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created: Math.floor(now() / 1000), model, choices: [], usage: USAGE })}\n\n`);
-      return res.end('data: [DONE]\n\n');
+      const out = fmt.stream(res, id, model);
+      out.open();
+      out.text(text);
+      return out.close();
     }
-    sendJSON(res, 200, { id, object: 'chat.completion', created: Math.floor(now() / 1000), model, choices: [{ index: 0, message: { role: 'assistant', content: text }, finish_reason: 'stop' }], usage: USAGE });
+    sendJSON(res, 200, fmt.whole(id, model, text));
   }
 
   function dedupeKey(req, text) {
@@ -88,7 +131,7 @@ function createGateway({ daughter, log = () => {}, timeoutMs = 120000, channel =
   }
 
   /** 聊天：交给她。流式时一边说一边往回送 */
-  async function handleChat(req, res, body, text) {
+  async function handleChat(req, res, body, text, fmt) {
     prune();
     const key = dedupeKey(req, text);
     const seen = recent.get(key);
@@ -99,10 +142,10 @@ function createGateway({ daughter, log = () => {}, timeoutMs = 120000, channel =
       try {
         const r = await seen.promise;
         record('retry', t0, true, (r.text || '').length);
-        return respondWhole(res, body, r.text || EMPTY_REPLY);
+        return respondWhole(res, body, r.text || EMPTY_REPLY, fmt);
       } catch (err) {
         record('retry', t0, false);
-        return sendJSON(res, 503, errorBody(err.message));
+        return sendJSON(res, 503, fmt.error(err.message));
       }
     }
 
@@ -113,18 +156,18 @@ function createGateway({ daughter, log = () => {}, timeoutMs = 120000, channel =
     const stream = !!body.stream;
     let started = false;
     let sent = '';
+    const out = fmt.stream(res, id, model);
     const begin = () => {
       if (started || res.writableEnded) return;
       started = true;
-      res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache' });
-      res.write(chunk(id, model, { role: 'assistant', content: '' }));
+      out.open();
     };
     const onDelta = stream
       ? (d) => {
           if (!d || res.writableEnded) return;
           begin();
           sent += d;
-          res.write(chunk(id, model, { content: d }));
+          out.text(d);
         }
       : undefined;
 
@@ -140,23 +183,20 @@ function createGateway({ daughter, log = () => {}, timeoutMs = 120000, channel =
       const text = (r && r.text) || EMPTY_REPLY;
       lastError = null;
       record('chat', t0, true, text.length);
-      if (!stream) return respondWhole(res, body, text);
+      if (!stream) return respondWhole(res, body, text, fmt);
       begin();
       // 她的回复会 trim，流式送出去的片段可能多了首尾空白；没送出任何字（比如“累了”的固定回复）就整段补上
-      if (!sent.trim()) res.write(chunk(id, model, { content: text }));
-      res.write(chunk(id, model, {}, 'stop'));
-      res.write(`data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created: Math.floor(now() / 1000), model, choices: [], usage: USAGE })}\n\n`);
-      res.end('data: [DONE]\n\n');
+      if (!sent.trim()) out.text(text);
+      out.close();
     } catch (err) {
       lastError = err.message;
       record('chat', t0, false);
       log('warn', `回复失败：${err.message}`);
       if (started) {
         // 已经开始流式输出了，没法再改状态码：把已经说出的部分正常收尾
-        res.write(chunk(id, model, {}, 'stop'));
-        return res.end('data: [DONE]\n\n');
+        return out.close();
       }
-      sendJSON(res, err.timeout ? 504 : 503, errorBody(err.message));
+      sendJSON(res, err.timeout ? 504 : 503, fmt.error(err.message));
     } finally {
       clearTimeout(timer);
     }
@@ -169,7 +209,9 @@ function createGateway({ daughter, log = () => {}, timeoutMs = 120000, channel =
       return sendJSON(res, 401, errorBody('令牌不对', 'authentication_error'));
     }
     const path = (req.url || '').split('?')[0];
-    if (req.method !== 'POST' || path !== '/chat/completions') return sendJSON(res, 404, errorBody('没有这个接口', 'not_found'));
+    const route = req.method !== 'POST' ? null : path === '/v1/messages' ? { fmt: messagesFormat, parse: parseMessagesRequest } : path === '/chat/completions' ? { fmt: openaiFormat, parse: parseRequest } : null;
+    if (!route) return sendJSON(res, 404, errorBody('没有这个接口', 'not_found'));
+    const { fmt } = route;
 
     let size = 0;
     const parts = [];
@@ -180,23 +222,23 @@ function createGateway({ daughter, log = () => {}, timeoutMs = 120000, channel =
       else parts.push(c);
     });
     req.on('end', () => {
-      if (tooBig) return sendJSON(res, 413, errorBody('请求太大'));
+      if (tooBig) return sendJSON(res, 413, fmt.error('请求太大'));
       let body;
       try {
         body = JSON.parse(Buffer.concat(parts).toString('utf8') || '{}');
       } catch {
-        return sendJSON(res, 400, errorBody('请求不是 JSON', 'invalid_request_error'));
+        return sendJSON(res, 400, fmt.error('请求不是 JSON', 'invalid_request_error'));
       }
-      const parsed = parseRequest(body, req.headers);
+      const parsed = route.parse(body, req.headers);
       if (parsed.kind !== 'chat') {
         counts.other += 1;
         record('other', now());
         log('info', `非聊天请求（${parsed.reason}），不打扰她`);
-        return respondWhole(res, body, OTHER_REPLY);
+        return respondWhole(res, body, OTHER_REPLY, fmt);
       }
-      handleChat(req, res, body, parsed.text).catch((err) => {
+      handleChat(req, res, body, parsed.text, fmt).catch((err) => {
         log('error', err.stack || String(err));
-        sendJSON(res, 500, errorBody('网关出错了'));
+        sendJSON(res, 500, fmt.error('网关出错了'));
       });
     });
   }

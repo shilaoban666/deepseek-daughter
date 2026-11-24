@@ -1,4 +1,4 @@
-// 内嵌 DSH 的配置（阶段 E3）：只装白名单里的插件，模型地址只能是本机的生命网关
+// 内嵌 DSH（0.2.2）的配置：只装白名单里的插件，模型地址只能是本机的生命网关
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -12,12 +12,12 @@ const URL = 'http://127.0.0.1:43210';
 
 test('DSH 配置：不包含任何能动电脑的插件', () => {
   const yaml = cfg.buildConfig({ gatewayUrl: URL });
-  for (const bad of cfg.FORBIDDEN_PLUGINS) assert.ok(!yaml.includes(bad), `不应出现 ${bad}`);
-  // 智能体主干自带的工具全部关掉
-  assert.match(yaml, /toolBash: false/);
-  assert.match(yaml, /toolJobs: false/);
-  assert.match(yaml, /workspaceContext: false/);
-  assert.match(yaml, /skills:\s*\n\s*enabled: false/);
+  const names = cfg.pluginNames(yaml);
+  for (const bad of cfg.FORBIDDEN_PLUGINS) assert.ok(!names.some((n) => n.endsWith(`/${bad}`)), `不应出现 ${bad}`);
+  // 不叠加 DSH 自带的任何套件：那些套件会把命令行、文件工具、上网都带进来
+  assert.ok(!names.some((n) => /\/dsh-(base|sdk-app|sdk-minimal|headless|web)$/.test(n)));
+  assert.match(yaml, /includeHarnessIdentity: false/);
+  assert.match(yaml, /includeRuntimeContext: false/);
 });
 
 test('DSH 配置：模型地址只能是本机', () => {
@@ -60,7 +60,7 @@ test('DSH 配置：写到 <userData>/dsh/profile/cordis.yml', () => {
 
 test('DSH 打包：内核运行要用到的每个包都写在 dependencies 里（electron-builder 不会自己带上 peer 依赖）', () => {
   const pkg = require('../package.json');
-  const roots = Object.keys(pkg.dependencies).filter((n) => n.startsWith('@deepseek-ai/dsh-sdk') || ['@deepseek-ai/dsh-llm-deepseek', '@deepseek-ai/dsh-agent-spine-demo'].includes(n));
+  const roots = [...cfg.ALLOWED_PLUGINS, '@deepseek-ai/dsh-app-boot', '@deepseek-ai/dsh-sdk-client'];
   const seen = new Set();
   const queue = [...roots];
   while (queue.length) {
@@ -69,6 +69,12 @@ test('DSH 打包：内核运行要用到的每个包都写在 dependencies 里�
     seen.add(n);
     const p = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'node_modules', n, 'package.json'), 'utf8'));
     const optional = p.peerDependenciesMeta || {};
+    // 完整的 dsh 命令行是占位包：大肥鱼用自己的入口启动内核，不装那 1 GB
+    if (n === '@deepseek-ai/dsh') {
+      assert.match(pkg.dependencies[n], /^file:stubs\//, '@deepseek-ai/dsh 只能是占位包');
+      assert.deepEqual(Object.keys(p.dependencies || {}), [], '占位包没有依赖');
+      continue;
+    }
     queue.push(...Object.keys(p.dependencies || {}), ...Object.keys(p.peerDependencies || {}).filter((d) => !optional[d]?.optional));
     assert.equal(pkg.dependencies[n], p.version, `${n}@${p.version} 要写进 dependencies（版本写死）`);
   }
@@ -78,9 +84,18 @@ test('DSH 打包：内核运行要用到的每个包都写在 dependencies 里�
 
 test('DSH 配置：白名单里的插件都装在 package.json 里，版本写死', () => {
   const pkg = require('../package.json');
-  for (const n of [...cfg.ALLOWED_PLUGINS, '@deepseek-ai/dsh-sdk-jsonrpc-demo', '@deepseek-ai/dsh-sdk-client']) {
+  for (const n of [...cfg.ALLOWED_PLUGINS, '@deepseek-ai/dsh-app-boot', '@deepseek-ai/dsh-sdk-client']) {
     const v = pkg.dependencies?.[n];
     assert.ok(v, `${n} 要在 dependencies 里`);
     assert.match(v, /^\d+\.\d+\.\d+(-[\w.]+)?$/, `${n} 的版本要写死，现在是 ${v}`);
   }
+});
+
+test('DSH 版本：内核是 0.2.2，所有 DSH 包同一个版本', () => {
+  const pkg = require('../package.json');
+  const dsh = Object.entries(pkg.dependencies).filter(([n]) => /^@deepseek-ai\/dsh-/.test(n));
+  assert.ok(dsh.length >= 15);
+  for (const [n, v] of dsh) assert.equal(v, '0.2.2-rc.5', n);
+  assert.deepEqual(pkg.overrides, { '@deepseek-ai/dsh': '$@deepseek-ai/dsh' });
+  assert.ok(pkg.build.asarUnpack.includes('dsh/**'), '内核入口 dsh/entry.mjs 要解包，子进程才能读到');
 });

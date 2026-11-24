@@ -230,7 +230,7 @@ if (!app.requestSingleInstanceLock()) {
     const heartbeatMs = (config.get().heartbeatMinutes || 1) * 60 * 1000;
 
     // app.getVersion() 在用别的入口启动时（比如端到端测试）会退回 Electron 自己的版本号，直接读 package.json
-    const versions = { app: require('../../package.json').version, electron: process.versions.electron, node: process.versions.node, chrome: process.versions.chrome, dsh: require('../../package.json').dependencies['@deepseek-ai/dsh-sdk-jsonrpc-demo'] };
+    const versions = { app: require('../../package.json').version, electron: process.versions.electron, node: process.versions.node, chrome: process.versions.chrome, dsh: require('../../package.json').dependencies['@deepseek-ai/dsh-sdk-jsonrpc-server'] };
     ipcMain.handle('init', () => ({ name: nameOf(settings), appName: APP_NAME, settings: publicSettings(), versions, petConfig: config.get().pet || {}, ...daughter.snapshot() }));
     ipcMain.handle('refresh-balance', () => daughter.refreshBalance());
     ipcMain.handle('send', async (_e, text) => {

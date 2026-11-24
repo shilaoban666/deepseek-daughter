@@ -1,35 +1,71 @@
-# 大肥鱼内嵌的 DSH 配置模板。由 src/main/dsh/config.js 填好以后写到 <userData>/dsh/profile/cordis.yml，不要手改生成的文件。
+# 大肥鱼内嵌的 DSH 配置模板（DSH 0.2.2）。由 src/main/dsh/config.js 填好以后写到 <userData>/dsh/profile/cordis.yml，不要手改生成的文件。
 #
-# 只有三个插件（E0 实验得出的最小清单，见 docs/notes/dsh-spike.md）：
-#   JSON-RPC 服务（大肥鱼通过它收发消息）、DeepSeek 适配器（指向本机的生命网关）、智能体主干（关掉它自带的一切工具）。
-# 没有任何能执行命令、读写文件、上网、开子智能体的插件。插件名必须在 config.js 的 ALLOWED_PLUGINS 里。
+# 这是一棵完整的插件树，不叠加 DSH 自带的任何套件（dsh-base、sdk、web 都不用）。只留下“收一句话、回一句话”需要的服务：
+#   JSON-RPC 服务（大肥鱼通过它收发消息）、DeepSeek 适配器（指向本机的生命网关）、会话和智能体主干、工具注册表（空的）。
+# 没有任何会把工具交给模型的插件：没有命令行、终端、文件读写工具、上网、子智能体、MCP、技能、插件管理。
+# dsh-fs-local 只是工作目录服务要用的底层文件系统接口，不是给模型的工具。
+# 插件名必须在 config.js 的 ALLOWED_PLUGINS 里，测试会检查。
 
-- id: jsonrpc
-  name: '@deepseek-ai/dsh-sdk-jsonrpc-server'
+- id: timer
+  name: '@deepseek-ai/cordis-plugin-timer'
+
+- id: llm
+  name: '@deepseek-ai/dsh-llm'
 
 - id: llm-deepseek
-  name: '@deepseek-ai/dsh-llm-deepseek'
+  name: '@deepseek-ai/dsh-llm-deepseek-api-key'
   config:
     # 不是真的 DeepSeek Key：是生命网关每次启动随机生成的令牌，由大肥鱼通过环境变量传进来
     apiKeyEnv: DFY_GATEWAY_TOKEN
+    # DSH 0.2 的适配器说 Anthropic Messages 格式（POST /v1/messages），网关两种格式都接
     baseURL: '{{GATEWAY_URL}}'
-    thinking: disabled
     # 网关单次最多等 120 秒
     streamIdleTimeoutMs: 130000
-    models:
-      - id: deepseek-chat
 
-- id: agent-spine
-  name: '@deepseek-ai/dsh-agent-spine-demo'
+- id: session
+  name: '@deepseek-ai/dsh-session'
+
+- id: sessions
+  name: '@deepseek-ai/dsh-session-persistence-jsonl'
   config:
-    includeHarnessIdentity: false
-    # 网关会忽略 DSH 的系统提示词，她用自己的人设
-    persona: 'dafeiyu-gateway'
-    workspaceContext: false
-    skills:
-      enabled: false
-    toolBash: false
-    toolJobs: false
+    root: !!js dshHomePath('sessions')
+    compression: none
 
-# 通道插件（阶段 G 的 QQ、微信）以后加在这里。这一期永远是空的。
+- id: session-projection
+  name: '@deepseek-ai/dsh-session-projection'
+
+- id: filesystem
+  name: '@deepseek-ai/dsh-fs-local'
+
+- id: working-directory
+  name: '@deepseek-ai/dsh-working-directory'
+
+- id: system-prompt
+  name: '@deepseek-ai/dsh-system-prompt'
+  config:
+    # 网关会忽略 DSH 的系统提示词，她用自己的人设
+    includeHarnessIdentity: false
+    includeRuntimeContext: false
+    personaPrefix: 'dafeiyu-gateway'
+
+- id: tools
+  name: '@deepseek-ai/dsh-tools'
+
+- id: tool-executor-native
+  name: '@deepseek-ai/dsh-tool-executor-native'
+
+- id: agent
+  name: '@deepseek-ai/dsh-agent'
+
+- id: agent-loop
+  name: '@deepseek-ai/dsh-agent-loop'
+  config:
+    agents: []
+
+- id: sdk-jsonrpc-server
+  name: '@deepseek-ai/dsh-sdk-jsonrpc-server'
+  config:
+    maxTokensAsSuccess: false
+
+# 通道插件以后加在这里。平台连接现在由大肥鱼主进程里的插件负责，不经过内核插件。
 # {{CHANNELS}}

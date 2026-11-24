@@ -1,6 +1,7 @@
-// 内嵌 DSH 的子进程：启动、守护、关闭。
+// 内嵌 DSH（0.2.2）的子进程：启动、守护、关闭。
 //
-// - 用大肥鱼自己（process.execPath + ELECTRON_RUN_AS_NODE=1）当 Node 运行 dsh-jsonrpc-agent，用户电脑上不需要装 Node。
+// - 用大肥鱼自己（process.execPath + ELECTRON_RUN_AS_NODE=1）当 Node 运行 dsh/entry.mjs，用户电脑上不需要装 Node。
+//   entry.mjs 用 DSH 的启动器直接启动大肥鱼写好的 cordis.yml，不装、不走完整的 dsh 命令行。
 // - DSH 的数据目录是 <userData>/dsh（DSH_HOME），绝不碰用户自己的 ~/.dsh。
 // - 环境变量只给白名单里的几项。不给 DEEPSEEK_API_KEY：DSH 永远拿不到真的 Key，它的“Key”是生命网关的临时令牌。
 // - 进程意外退出后按 2、4、8……最长 60 秒的间隔重启；连续失败 5 次停下来，状态是 crashed，等用户点“重新启动”。
@@ -17,16 +18,24 @@ const SAY_TIMEOUT_MS = 130000;
 const STOP_WAIT_MS = 5000;
 const LOG_MAX = 2 * 1024 * 1024;
 
-/** dsh-jsonrpc-agent 的入口。packaged-bin 按已安装的包树解析插件名，所以 cordis.yml 可以放在数据目录里 */
+/** 内核入口 dsh/entry.mjs。它按大肥鱼的安装目录解析插件名，所以 cordis.yml 可以放在数据目录里 */
 function resolveEntry() {
-  const main = require.resolve('@deepseek-ai/dsh-sdk-jsonrpc-demo');
-  const entry = path.join(path.dirname(main), 'packaged-bin.js');
-  // 打包后 node_modules 在 app.asar 里；子进程要读的文件放在 app.asar.unpacked（见 package.json 的 asarUnpack）
+  const entry = path.join(__dirname, '..', '..', '..', 'dsh', 'entry.mjs');
+  // 打包后 dsh/ 和 node_modules 在 app.asar 里；子进程要读的文件放在 app.asar.unpacked（见 package.json 的 asarUnpack）
   const unpacked = entry.replace(/app\.asar([\\/])/, 'app.asar.unpacked$1');
   return unpacked !== entry && fs.existsSync(unpacked) ? unpacked : entry;
 }
 
+/** 内核的版本：以 JSON-RPC 服务包的版本为准 */
+const KERNEL_PACKAGE = '@deepseek-ai/dsh-sdk-jsonrpc-server';
+
 function packageVersion(name) {
+  try {
+    const dir = path.join(__dirname, '..', '..', '..', 'node_modules', ...name.split('/'));
+    if (fs.existsSync(path.join(dir, 'package.json'))) return JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')).version;
+  } catch {
+    /* 读不了就按下面的办法找 */
+  }
   try {
     const dir = path.dirname(require.resolve(name));
     for (let d = dir, i = 0; i < 4; i++, d = path.dirname(d)) {
@@ -43,16 +52,28 @@ function packageVersion(name) {
 }
 
 /** 子进程的完整环境：只有白名单 */
-function childEnv({ dshHome, token, source = process.env }) {
+function childEnv({ dshHome, token, configPath, source = process.env }) {
   const env = { ELECTRON_RUN_AS_NODE: '1', DSH_HOME: dshHome, DFY_GATEWAY_TOKEN: token };
+  if (configPath) env.DFY_DSH_CONFIG = configPath;
   for (const k of ENV_PASSTHROUGH) if (source[k] != null) env[k] = source[k];
   return env;
 }
 
-/** 默认的 harness：SDK 客户端（ES 模块，按需加载） */
+/**
+ * 默认的 harness：SDK 客户端（ES 模块，按需加载）。
+ * launch = { command, args, cwd, env }：原样交给 SDK 的 HarnessClient，不让它自己去找完整的 dsh 命令行。
+ */
 async function sdkHarness(launch) {
-  const { DeepSeekHarness } = await import('@deepseek-ai/dsh-sdk-client');
-  const h = new DeepSeekHarness({ launch, cwd: launch.cwd, provider: 'deepseek-official', model: 'deepseek-chat' });
+  const { DeepSeekHarness, HarnessClient } = await import('@deepseek-ai/dsh-sdk-client');
+  const runtime = {
+    command: launch.command,
+    args: launch.args,
+    cwd: launch.cwd,
+    environment: () => ({ ...launch.env }),
+    description: '大肥鱼内嵌的 DSH 内核',
+    initializeTimeoutMs: 30000,
+  };
+  const h = new DeepSeekHarness({ processCwd: launch.cwd, provider: 'deepseek-official', model: 'deepseek-chat' }, () => new HarnessClient({}, runtime));
   return {
     start: () => h.start(),
     get child() {
@@ -110,7 +131,7 @@ function createDshRuntime({ userData, gateway, log = () => {}, createHarness = s
   let stopping = false;
   let lastEnv = null;
 
-  const version = packageVersion('@deepseek-ai/dsh-sdk-jsonrpc-demo');
+  const version = packageVersion(KERNEL_PACKAGE);
 
   function status() {
     return { state, pid, since, version, plugins, lastError, restarts, dataDir: dshHome };
@@ -173,11 +194,11 @@ function createDshRuntime({ userData, gateway, log = () => {}, createHarness = s
     const configPath = dshConfig.writeConfig({ userData, gatewayUrl: gw.url });
     plugins = dshConfig.pluginNames(fs.readFileSync(configPath, 'utf8')).map((name) => ({ name, version: packageVersion(name) }));
     fs.mkdirSync(workDir, { recursive: true });
-    const env = childEnv({ dshHome, token: gw.token });
+    const env = childEnv({ dshHome, token: gw.token, configPath });
     lastEnv = env;
-    // --expose-internals：DSH 的插件加载器靠 Node 内部的模块加载器，才能从安装目录（而不是 cordis.yml 所在的数据目录）解析插件名。
-    // 这是 DSH 支持的两条路之一（另一条是原生模块 node-addon-require-builtin，我们不装原生模块）。
-    const h = await createHarness({ command: execPath, args: ['--expose-internals', entry || resolveEntry(), configPath], cwd: workDir, env });
+    // --expose-internals：DSH 的插件加载器要用 Node 内部的模块加载器，才能按安装目录解析插件名。
+    // DSH 的另一条路（原生模块 node-addon-require-builtin）还不认 Electron 45.2.3，所以用这一条。
+    const h = await createHarness({ command: execPath, args: ['--expose-internals', entry || resolveEntry()], cwd: workDir, env });
     harness = h;
     await h.start();
     return h;
@@ -282,4 +303,4 @@ function createDshRuntime({ userData, gateway, log = () => {}, createHarness = s
   };
 }
 
-module.exports = { createDshRuntime, childEnv, resolveEntry, ENV_PASSTHROUGH };
+module.exports = { createDshRuntime, childEnv, resolveEntry, packageVersion, ENV_PASSTHROUGH, KERNEL_PACKAGE };

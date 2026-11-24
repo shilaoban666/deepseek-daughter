@@ -168,12 +168,13 @@ test('DSH 运行时：传给子进程的环境变量里没有 DeepSeek Key', asy
     assert.equal(env.ELECTRON_RUN_AS_NODE, '1');
     assert.equal(env.DFY_GATEWAY_TOKEN, 'tok-test-0123456789', '它的“Key”是网关的临时令牌');
     assert.equal(env.DSH_HOME, path.join(t.dir, 'dsh'), '数据目录在大肥鱼自己的目录里，不是 ~/.dsh');
-    const allowed = new Set(['ELECTRON_RUN_AS_NODE', 'DSH_HOME', 'DFY_GATEWAY_TOKEN', ...ENV_PASSTHROUGH]);
+    const allowed = new Set(['ELECTRON_RUN_AS_NODE', 'DSH_HOME', 'DFY_GATEWAY_TOKEN', 'DFY_DSH_CONFIG', ...ENV_PASSTHROUGH]);
     for (const k of Object.keys(env)) assert.ok(allowed.has(k), `多传了 ${k}`);
     assert.equal(command, 'dafeiyu.exe', '用大肥鱼自己当 Node');
-    assert.deepEqual(args, ['--expose-internals', 'bin.js', path.join(t.dir, 'dsh', 'profile', 'cordis.yml')]);
+    assert.deepEqual(args, ['--expose-internals', 'bin.js']);
+    assert.equal(env.DFY_DSH_CONFIG, path.join(t.dir, 'dsh', 'profile', 'cordis.yml'), '配置文件路径通过环境变量传给入口');
     assert.equal(cwd, path.join(t.dir, 'dsh', 'work'));
-    assert.ok(fs.readFileSync(args[2], 'utf8').includes("baseURL: 'http://127.0.0.1:45678'"));
+    assert.ok(fs.readFileSync(env.DFY_DSH_CONFIG, 'utf8').includes("baseURL: 'http://127.0.0.1:45678'"));
     assert.deepEqual(childEnv({ dshHome: 'h', token: 't', source: { PATH: 'p', DEEPSEEK_API_KEY: 'k' } }), { ELECTRON_RUN_AS_NODE: '1', DSH_HOME: 'h', DFY_GATEWAY_TOKEN: 't', PATH: 'p' });
   } finally {
     await rt.stop();
