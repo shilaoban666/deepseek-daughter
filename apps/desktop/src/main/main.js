@@ -1,6 +1,6 @@
 // Electron 主进程
 
-const { app, BrowserWindow, ipcMain, Notification, safeStorage, shell, protocol, net, clipboard, session } = require('electron');
+const { app, BrowserWindow, ipcMain, Notification, safeStorage, shell, protocol, net, clipboard, session, dialog } = require('electron');
 const crypto = require('crypto');
 const { pathToFileURL } = require('url');
 const fs = require('fs');
@@ -304,6 +304,11 @@ if (!app.requestSingleInstanceLock()) {
     ipcMain.handle('plugin-uninstall', pluginCall(async (_e, id) => ({ list: await plugins.uninstall(String(id)) })));
     ipcMain.handle('plugin-enable', pluginCall(async (_e, id, on) => ({ list: await plugins.setEnabled(String(id), !!on) })));
     ipcMain.handle('plugin-action', pluginCall(async (_e, id, name, arg) => ({ info: await plugins.action(String(id), String(name), arg), list: channelList() })));
+    // 选协议端所在的文件夹（“从文件夹导入”用）；拿到路径后界面再调 pluginAction('qq', 'import', path)
+    ipcMain.handle('plugin-pick-folder', async () => {
+      const r = await dialog.showOpenDialog({ title: '选协议端所在的文件夹', properties: ['openDirectory'] });
+      return r.canceled || !r.filePaths.length ? { ok: false } : { ok: true, path: r.filePaths[0] };
+    });
     // 令牌：生成、复制。界面永远拿不到明文，复制由主进程直接写进剪贴板
     ipcMain.handle('channels-secret', async (_e, id, action) => {
       if (action === 'generate') {

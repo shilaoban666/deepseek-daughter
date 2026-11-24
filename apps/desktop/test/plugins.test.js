@@ -533,6 +533,7 @@ function managerFixture(opts = {}) {
     electron: fakeElectron(),
     resolveHost: opts.resolveHost || (async () => ({ address: '1.2.3.4' })),
     stepMinMs: 0,
+    log: opts.log || (() => {}),
     factories: opts.factories || { qq: fakeRuntime('qq'), wechat: fakeRuntime('wechat'), douyin: fakeRuntime('douyin') },
     detectImpl: opts.detectImpl,
   });

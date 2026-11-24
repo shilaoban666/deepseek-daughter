@@ -15,6 +15,7 @@ const crypto = require('crypto');
 const registry = require('../channels/registry');
 const { QQOneBot } = require('./qq-onebot');
 const { detect } = require('./onebot-transports');
+const { importFromFolder } = require('./onebot-import');
 const { WechatILink } = require('./wechat-ilink');
 const { WechatChannel } = require('../channels/wechat-onebot');
 const { Douyin, PARTITION } = require('./douyin');
@@ -260,15 +261,44 @@ function createPluginManager({ store, secrets, daughter, dataDir, electron = nul
     return { ok: true, list: list() };
   }
 
-  /** 插件自己的动作：微信扫码、抖音登录和刷、QQ 重连 / 测试发送 / 探测本机协议端 */
+  /** 插件自己的动作：微信扫码、抖音登录和刷、QQ 重连 / 测试发送 / 探测本机协议端 / 从文件夹导入 */
   async function action(id, name, arg) {
-    const allowed = { qq: ['reconnect', 'test-send', 'detect'], wechat: ['login', 'cancel-login', 'logout'], douyin: ['login', 'watch', 'show', 'logout'] }[id] || [];
+    const allowed = { qq: ['reconnect', 'test-send', 'detect', 'import'], wechat: ['login', 'cancel-login', 'logout'], douyin: ['login', 'watch', 'show', 'logout'] }[id] || [];
     if (!allowed.includes(name)) throw new Error('没有这个操作');
     // 探测本机协议端：配置的时候就要用，插件没打开也能探
     if (name === 'detect') {
       const cfg = configOf(id);
       const token = (await secrets.read(secretName(id, 'token'))) || '';
       return { found: await detectImpl({ token, skip: [cfg.reversePort, cfg.postPort] }) };
+    }
+    // 从文件夹导入协议端设置：也是配置时用的，不用先打开插件。返回值和日志里都不带令牌原文
+    if (name === 'import') {
+      const found = importFromFolder(String(arg || ''));
+      if (!found || !found.options.length) throw new Error('这个文件夹里没找到 OneBot 协议端的设置（支持 SnowLuma / NeroNet / LuckyLilliaBot / NapCat 的目录）');
+      const best = found.options[0]; // 推荐顺序：正向 WS > HTTP > 反向 WS
+      const cfg = { ...configOf(id), provider: 'external', transport: best.transport };
+      if (best.transport === 'ws-forward') cfg.wsUrl = best.url;
+      else if (best.transport === 'http') cfg.httpUrl = best.url;
+      else if (best.transport === 'ws-reverse') {
+        try { cfg.reversePort = Number(new URL(best.url).port) || cfg.reversePort; } catch { /* 地址不对就保持原端口 */ }
+      }
+      const s = raw();
+      s.channels = { ...(s.channels || {}), [id]: cfg };
+      store.save('settings', s);
+      if (best.token) await secrets.save(secretName(id, 'token'), best.token);
+      if (installedOf()[id]?.enabled) await startOne(id).catch((err) => log('warn', `[plugins] ${id} 按导入的设置重启失败：${err.message}`));
+      log('info', `[plugins] 从 ${found.kind} 导入了 QQ 协议端设置（${best.transport} ${best.url}）`);
+      return {
+        imported: {
+          kind: found.kind,
+          selfId: found.selfId,
+          file: found.file,
+          transport: best.transport,
+          url: best.url,
+          tokenSet: !!best.token,
+          options: found.options.map((o) => ({ transport: o.transport, url: o.url, tokenSet: !!o.token })),
+        },
+      };
     }
     const r = runtimes.get(id);
     if (!r) throw new Error('先打开这个插件');
