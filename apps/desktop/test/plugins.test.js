@@ -577,7 +577,7 @@ test('插件管理：打开 → 运行；主动消息只发给允许的；卸载
   try {
     await f.m.install('qq');
     await f.m.install('wechat');
-    await f.m.saveConfig('qq', { ownerQQ: '10001', proactive: false });
+    await f.m.saveConfig('qq', { ownerQQ: '10001', provider: 'external', proactive: false });
     let list = await f.m.setEnabled('qq', true);
     await f.m.setEnabled('wechat', true);
     list = f.m.list();
@@ -606,7 +606,7 @@ test('插件管理：开机只启动打开了的插件', async () => {
   try {
     await f.m.install('qq');
     await f.m.install('douyin');
-    await f.m.saveConfig('qq', { ownerQQ: '10001' });
+    await f.m.saveConfig('qq', { ownerQQ: '10001', provider: 'external' });
     await f.m.setEnabled('qq', true);
     await f.m.stopAll();
     f.started.length = 0;
@@ -622,7 +622,7 @@ test('插件管理：QQ 的全部设置都传给运行实例（不只 wsUrl 和�
   const f = managerFixture({ factories: {} });
   try {
     await f.m.install('qq');
-    await f.m.saveConfig('qq', { ownerQQ: '10001', listenOnly: true, friends: ['30003'], wsUrl: 'ws://127.0.0.1:1' });
+    await f.m.saveConfig('qq', { ownerQQ: '10001', provider: 'external', listenOnly: true, friends: ['30003'], wsUrl: 'ws://127.0.0.1:1' });
     await f.m.setEnabled('qq', true);
     const info = f.m.runtimeInfo('qq');
     assert.equal(info.listenOnly, true, '只听不回传进去了');
@@ -645,11 +645,85 @@ test('插件管理：测试发送带参数；探测本机协议端不用先打�
     assert.deepEqual(r.found, found);
     assert.deepEqual(detected[0].skip, [8643, 8644], '跳过反向 WS 和上报端口');
     assert.equal(detected[0].token.length, 32, '用安装时生成的令牌去探测');
-    await f.m.saveConfig('qq', { ownerQQ: '10001' });
+    await f.m.saveConfig('qq', { ownerQQ: '10001', provider: 'external' });
     await f.m.setEnabled('qq', true);
     await f.m.action('qq', 'test-send', { kind: 'private', target: '10001', text: '测试' });
     assert.deepEqual(f.testSends, [['qq', { kind: 'private', target: '10001', text: '测试' }]]);
   } finally {
     f.done();
+  }
+});
+
+test('插件管理：内置协议端联动——QQ 用 LLBot 的连接；ready 重建；关掉停 LLBot；卸载删 LLBot', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dfy-llbot-m-'));
+  const store = new JsonStore(dir);
+  const cipher = { available: async () => true, encrypt: async (s) => Buffer.from(`E:${s}`), decrypt: async (b) => ({ result: b.toString().slice(2) }) };
+  const secrets = createSecrets({ store, cipher });
+  const lb = new EventEmitter();
+  let installedFlag = false;
+  const calls = [];
+  lb.state = 'stopped';
+  lb.installed = () => installedFlag;
+  lb.info = () => ({ name: 'LuckyLilliaBot', state: lb.state, installed: installedFlag, webui: 'http://127.0.0.1:3180', logFile: path.join(dir, 'logs', 'llbot.log') });
+  lb.install = async (onP) => { calls.push('install'); onP({ pct: 50, label: '下载中' }); installedFlag = true; lb.state = 'stopped'; return lb.info(); };
+  lb.start = async (opts) => { calls.push(['start', opts]); lb.state = 'ready'; return lb.info(); };
+  lb.stop = async () => { calls.push('stop'); lb.state = 'stopped'; };
+  lb.uninstall = async () => { calls.push('uninstall'); installedFlag = false; };
+  lb.connection = () => ({ wsUrl: 'ws://127.0.0.1:3101', token: 'tok' });
+  let captured = null;
+  let starts = 0;
+  const opened = [];
+  const shown = [];
+  const progress = [];
+  const m = createPluginManager({
+    store, secrets, daughter: () => fakeDaughter(), dataDir: path.join(dir, 'plugins'),
+    electron: { shell: { openExternal: (u) => opened.push(u), showItemInFolder: (f) => shown.push(f) } },
+    stepMinMs: 0, resolveHost: async () => ({ address: '1.2.3.4' }),
+    llbotFactory: () => lb,
+    factories: { qq: ({ config }) => { captured = config; const r = new EventEmitter(); r.start = async () => { starts++; }; r.stop = async () => {}; r.info = () => ({ state: 'online' }); return r; } },
+  });
+  m.on('progress', (p) => progress.push(p));
+  try {
+    await m.install('qq');
+    // 没打开 QQ 也要有 builtin 信息
+    assert.equal(m.runtimeInfo('qq').builtin.name, 'LuckyLilliaBot');
+    await m.saveConfig('qq', { ownerQQ: '10001', botQQ: '20001' });
+    // 没下载 LLBot：打开 QQ 报错
+    await assert.rejects(m.setEnabled('qq', true), /先点“下载并开启内置协议端”/);
+    // 下载（进度事件 id=qq key=llbot）
+    const r = await m.action('qq', 'builtin-install');
+    assert.equal(r.builtin.installed, true);
+    assert.ok(progress.some((p) => p.id === 'qq' && p.key === 'llbot' && p.pct === 50));
+    // builtin-start 把端口、令牌、botQQ 传进去
+    await m.action('qq', 'builtin-start');
+    const startOpts = calls.find((c) => Array.isArray(c) && c[0] === 'start')[1];
+    assert.equal(startOpts.wsPort, 3101);
+    assert.equal(startOpts.webuiPort, 3180);
+    assert.equal(startOpts.botQQ, '20001');
+    assert.equal(startOpts.token.length, 32);
+    // 打开 QQ：用 LLBot 的 connection，transport 固定正向 WS
+    await m.setEnabled('qq', true);
+    assert.equal(captured.provider, 'builtin');
+    assert.equal(captured.transport, 'ws-forward');
+    assert.equal(captured.wsUrl, 'ws://127.0.0.1:3101');
+    assert.equal(captured.token, 'tok');
+    // LLBot ready → 重建 QQ 运行实例
+    starts = 0;
+    lb.emit('ready', { wsUrl: 'ws://127.0.0.1:3101', token: 'tok' });
+    await tick();
+    assert.equal(starts, 1);
+    // 管理界面 / 日志
+    await m.action('qq', 'builtin-webui');
+    assert.deepEqual(opened, ['http://127.0.0.1:3180']);
+    await m.action('qq', 'builtin-logs');
+    assert.equal(shown.length, 1);
+    // 关掉 QQ → LLBot 也停
+    await m.setEnabled('qq', false);
+    assert.ok(calls.includes('stop'));
+    // 卸载 → LLBot 也卸载
+    await m.uninstall('qq');
+    assert.ok(calls.includes('uninstall'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

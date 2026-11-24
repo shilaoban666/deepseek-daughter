@@ -36,6 +36,10 @@ const PLATFORMS = [
     ],
     fields: [
       { key: 'provider', label: '协议端', type: 'choice', default: 'builtin', options: [['builtin', '内置 LuckyLilliaBot'], ['external', '连接其他协议端']], section: 'conn' },
+      { key: 'botQQ', label: '机器人 QQ 号（小号，可选，填了下次自动登录）', type: 'digits', min: 5, max: 12, placeholder: '比如 87654321', section: 'conn', when: { provider: 'builtin' } },
+      { key: 'headless', label: '无头模式（不需要 QQ 客户端，但官方说有掉线风险）', type: 'bool', default: false, advanced: true, section: 'conn', when: { provider: 'builtin' } },
+      { key: 'builtinWsPort', label: '内置协议端的 WebSocket 端口', type: 'port', default: 3101, advanced: true, section: 'conn', when: { provider: 'builtin' } },
+      { key: 'builtinWebuiPort', label: '内置协议端管理界面端口', type: 'port', default: 3180, advanced: true, section: 'conn', when: { provider: 'builtin' } },
       { key: 'transport', label: '连接方式', type: 'choice', default: 'ws-forward', options: [['ws-forward', '正向 WebSocket'], ['ws-reverse', '反向 WebSocket'], ['http', 'HTTP（接口 + 上报）']], section: 'conn', when: { provider: 'external' } },
       { key: 'wsUrl', label: '协议端的 WebSocket 地址', type: 'ws-url', default: 'ws://127.0.0.1:3001', section: 'conn', when: { provider: 'external', transport: 'ws-forward' } },
       { key: 'reversePort', label: '大肥鱼监听的端口', type: 'port', default: 8643, section: 'conn', when: { provider: 'external', transport: 'ws-reverse' }, hint: '在协议端的“WebSocket 客户端”里填 ws://127.0.0.1:{reversePort}/onebot/v11/ws' },

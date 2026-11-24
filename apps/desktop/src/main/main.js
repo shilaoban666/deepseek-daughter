@@ -278,12 +278,12 @@ if (!app.requestSingleInstanceLock()) {
     ipcMain.handle('remove-slang', (_e, term) => daughter.removeSlang(String(term)));
     ipcMain.handle('mark-false-positive', () => daughter.markFalsePositive());
     ipcMain.handle('open-external', (_e, url) => {
-      // 只放行固定的几个地址
-      if (/^https:\/\/platform\.deepseek\.com\//.test(url) || url === channels.NAPCAT_URL || url === channels.LLONEBOT_URL) shell.openExternal(url);
+      // 只放行固定的几个地址（LLBot 管理界面默认端口 3180；自定义端口走 builtin-webui 动作）
+      if (/^https:\/\/platform\.deepseek\.com\//.test(url) || url === channels.NAPCAT_URL || url === channels.LLONEBOT_URL || /^http:\/\/127\.0\.0\.1:3180\/?$/.test(url)) shell.openExternal(url);
     });
     // 平台插件
     const pluginLog = (level, msg) => (level === 'error' || level === 'warn' ? console.warn : console.log)(msg);
-    plugins = createPluginManager({ store, secrets, daughter: () => daughter, dataDir: path.join(app.getPath('userData'), 'plugins'), electron: { BrowserWindow, session }, log: pluginLog });
+    plugins = createPluginManager({ store, secrets, daughter: () => daughter, dataDir: path.join(app.getPath('userData'), 'plugins'), electron: { BrowserWindow, session, shell }, log: pluginLog });
     plugins.on('status', (id, info) => send('plugin-status', id, info));
     plugins.on('progress', (p) => send('plugin-progress', p));
     plugins.startAll();

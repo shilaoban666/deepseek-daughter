@@ -16,6 +16,7 @@ const registry = require('../channels/registry');
 const { QQOneBot } = require('./qq-onebot');
 const { detect } = require('./onebot-transports');
 const { importFromFolder } = require('./onebot-import');
+const { LLBot } = require('./llbot');
 const { WechatILink } = require('./wechat-ilink');
 const { WechatChannel } = require('../channels/wechat-onebot');
 const { Douyin, PARTITION } = require('./douyin');
@@ -66,7 +67,7 @@ function lookup(host, timeoutMs = 6000) {
  * @param {string} deps.dataDir  <userData>/plugins
  * @param {{BrowserWindow:any, session:any}} [deps.electron]
  */
-function createPluginManager({ store, secrets, daughter, dataDir, electron = null, log = () => {}, resolveHost = lookup, renderQr = qrSvg, stepMinMs = STEP_MIN_MS, factories = {}, detectImpl = detect } = {}) {
+function createPluginManager({ store, secrets, daughter, dataDir, electron = null, log = () => {}, resolveHost = lookup, renderQr = qrSvg, stepMinMs = STEP_MIN_MS, factories = {}, detectImpl = detect, llbotFactory = null } = {}) {
   const ev = new EventEmitter();
   const runtimes = new Map(); // id → 运行中的插件
   const installing = new Map(); // id → 进度
@@ -75,13 +76,28 @@ function createPluginManager({ store, secrets, daughter, dataDir, electron = nul
   const configOf = (id) => ({ ...registry.validate(id, {}).values, ...(raw().channels?.[id] || {}) });
   const secretName = (id, key) => `channel:${id}:${key}`;
 
+  // QQ 的内置协议端 LuckyLilliaBot：进程归大肥鱼管，状态随时给界面（即使 QQ 运行实例没起来）
+  const llbot = llbotFactory
+    ? llbotFactory()
+    : new LLBot({ dir: path.join(dataDir, 'qq', 'llbot'), logFile: path.join(dataDir, '..', 'logs', 'llbot.log'), renderQr, log });
+  llbot.on('status', () => ev.emit('status', 'qq', runtimeInfo('qq')));
+  llbot.on('ready', () => {
+    // 登录好了：QQ 插件开着的话按最新令牌重建运行实例
+    if (installedOf().qq?.enabled) startOne('qq').catch((err) => log('warn', `[plugins] QQ 按内置协议端重建失败：${err.message}`));
+  });
+
   function runtimeInfo(id) {
     const r = runtimes.get(id);
-    if (installing.has(id)) return { state: 'installing', progress: installing.get(id) };
-    if (!r) return { state: 'stopped' };
-    const info = r.info();
-    // 本机 Hook 版微信的状态字段叫 status，统一一下
-    return info.state ? info : { ...info, state: info.status === 'connected' ? 'online' : info.status };
+    let info;
+    if (installing.has(id)) info = { state: 'installing', progress: installing.get(id) };
+    else if (!r) info = { state: 'stopped' };
+    else {
+      const i = r.info();
+      // 本机 Hook 版微信的状态字段叫 status，统一一下
+      info = i.state ? i : { ...i, state: i.status === 'connected' ? 'online' : i.status };
+    }
+    if (id === 'qq') info = { ...info, builtin: llbot.info() };
+    return info;
   }
 
   function list() {
@@ -167,6 +183,7 @@ function createPluginManager({ store, secrets, daughter, dataDir, electron = nul
 
   async function uninstall(id) {
     await stopOne(id);
+    if (id === 'qq') await llbot.uninstall().catch((err) => log('warn', `[llbot] 卸载出错：${err.message}`));
     const s = raw();
     if (s.plugins) delete s.plugins[id];
     if (s.channels) delete s.channels[id];
@@ -183,13 +200,24 @@ function createPluginManager({ store, secrets, daughter, dataDir, electron = nul
   // ---------- 运行 ----------
   async function create(id) {
     const d = daughter();
-    const cfg = configOf(id);
+    let cfg = configOf(id);
     const pluginLog = (level, msg) => log(level, msg);
-    if (factories[id]) return factories[id]({ daughter: d, config: cfg });
+    // QQ：前置检查 + 把令牌和实际连接地址并进配置（测试工厂拿到的也是这份有效配置）
     if (id === 'qq') {
       if (!cfg.ownerQQ) throw new Error('先在设置里填你的 QQ 号');
-      return new QQOneBot({ daughter: d, log: pluginLog, config: { ...cfg, token: await secrets.read(secretName('qq', 'token')) } });
+      const token = await secrets.read(secretName('qq', 'token'));
+      if (cfg.provider === 'builtin') {
+        if (!llbot.installed()) throw new Error('先点“下载并开启内置协议端”');
+        // 启动内置协议端（已经在跑/等扫码就直接用）；登录好了 ready 事件会重建这个运行实例
+        await llbot.start({ wsPort: cfg.builtinWsPort, webuiPort: cfg.builtinWebuiPort, token, botQQ: cfg.botQQ || '', headless: !!cfg.headless });
+        const conn = llbot.connection();
+        cfg = { ...cfg, transport: 'ws-forward', wsUrl: conn.wsUrl, token: conn.token || token };
+      } else {
+        cfg = { ...cfg, token };
+      }
     }
+    if (factories[id]) return factories[id]({ daughter: d, config: cfg });
+    if (id === 'qq') return new QQOneBot({ daughter: d, log: pluginLog, config: cfg });
     if (id === 'wechat' && cfg.mode === 'hook') {
       const ch = new WechatChannel({
         daughter: d,
@@ -246,6 +274,8 @@ function createPluginManager({ store, secrets, daughter, dataDir, electron = nul
     } else {
       writeInstalled(id, { ...inst, enabled: false });
       await stopOne(id);
+      // QQ 关掉时内置协议端也跟着停（它拉起的 QQ 不自动关，界面上提示）
+      if (id === 'qq') await llbot.stop().catch((err) => log('warn', `[llbot] 停止出错：${err.message}`));
     }
     return list();
   }
@@ -263,7 +293,7 @@ function createPluginManager({ store, secrets, daughter, dataDir, electron = nul
 
   /** 插件自己的动作：微信扫码、抖音登录和刷、QQ 重连 / 测试发送 / 探测本机协议端 / 从文件夹导入 */
   async function action(id, name, arg) {
-    const allowed = { qq: ['reconnect', 'test-send', 'detect', 'import'], wechat: ['login', 'cancel-login', 'logout'], douyin: ['login', 'watch', 'show', 'logout'] }[id] || [];
+    const allowed = { qq: ['reconnect', 'test-send', 'detect', 'import', 'builtin-install', 'builtin-start', 'builtin-stop', 'builtin-webui', 'builtin-logs'], wechat: ['login', 'cancel-login', 'logout'], douyin: ['login', 'watch', 'show', 'logout'] }[id] || [];
     if (!allowed.includes(name)) throw new Error('没有这个操作');
     // 探测本机协议端：配置的时候就要用，插件没打开也能探
     if (name === 'detect') {
@@ -299,6 +329,31 @@ function createPluginManager({ store, secrets, daughter, dataDir, electron = nul
           options: found.options.map((o) => ({ transport: o.transport, url: o.url, tokenSet: !!o.token })),
         },
       };
+    }
+    // 内置协议端 LuckyLilliaBot 的动作：下载（带进度）、启动、停止、打开管理界面、查看日志。都不用先打开 QQ 插件
+    if (name === 'builtin-install') {
+      const info = await llbot.install((p) => ev.emit('progress', { id: 'qq', key: 'llbot', ...p }));
+      return { builtin: info };
+    }
+    if (name === 'builtin-start') {
+      const cfg = configOf(id);
+      const token = (await secrets.read(secretName(id, 'token'))) || '';
+      const info = await llbot.start({ wsPort: cfg.builtinWsPort, webuiPort: cfg.builtinWebuiPort, token, botQQ: cfg.botQQ || '', headless: !!cfg.headless, confirmQQ: !!(arg && arg.confirmQQ) });
+      return { builtin: info };
+    }
+    if (name === 'builtin-stop') {
+      await llbot.stop();
+      return { builtin: llbot.info() };
+    }
+    if (name === 'builtin-webui') {
+      if (!electron?.shell) throw new Error('这个运行环境打不开浏览器');
+      electron.shell.openExternal(llbot.info().webui);
+      return { builtin: llbot.info() };
+    }
+    if (name === 'builtin-logs') {
+      if (!electron?.shell) throw new Error('这个运行环境打不开文件夹');
+      electron.shell.showItemInFolder(llbot.info().logFile);
+      return { builtin: llbot.info() };
     }
     const r = runtimes.get(id);
     if (!r) throw new Error('先打开这个插件');
